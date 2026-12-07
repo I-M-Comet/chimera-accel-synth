@@ -1,0 +1,170 @@
+/**
+ * The virtual skin accelerometers (src/accel/): the sites sit on the skin of the left side, a still
+ * head reads 1 g, the bone-mounted sensor's acceleration is the jaw's rotation's, and a rendered
+ * utterance gives finite readings of a plausible size.
+ */
+import { beforeAll, describe, expect, test } from "bun:test";
+import { initEngine, wasmModule } from "./harness.ts";
+
+type M = {
+  S: typeof import("../src/accel/sensors.ts");
+  Y: typeof import("../src/accel/synth.ts");
+  A: typeof import("../src/ui/analysis.ts");
+  H: typeof import("../src/ui/render/anatomy3d.ts");
+  P: typeof import("../src/ui/render/profile.ts");
+  E: typeof import("../src/wasm/engine.ts");
+};
+let M: M;
+
+beforeAll(async () => {
+  await initEngine();
+  M = {
+    S: await import("../src/accel/sensors.ts"),
+    Y: await import("../src/accel/synth.ts"),
+    A: await import("../src/ui/analysis.ts"),
+    H: await import("../src/ui/render/anatomy3d.ts"),
+    P: await import("../src/ui/render/profile.ts"),
+    E: await import("../src/wasm/engine.ts"),
+  };
+});
+
+const rigFor = (body = { female: 0, child: 0 }) => {
+  const model = new M.A.VoiceModel(body, 48000);
+  const head = new M.H.Anatomy3D();
+  return { model, head, rig: new M.S.SensorRig(model, head) };
+};
+
+/** a track of n frames at fs whose articulation is `at(t)` */
+function track(fs: number, n: number, at: (t: number) => Partial<Record<string, number>>) {
+  const keys = M.E.ARTIC_KEYS;
+  const artic = new Float32Array(n * keys.length), times = new Float64Array(n);
+  for (let i = 0; i < n; i++) {
+    times[i] = i / fs;
+    const a = { ...M.H.REST_ARTIC, ...at(i / fs) } as Record<string, number>;
+    keys.forEach((k, j) => (artic[i * keys.length + j] = a[k]));
+  }
+  return { fs, n, nArtic: keys.length, artic, times };
+}
+
+describe("sites", () => {
+  test("all six sit on the left side or the midline-left, with unit axes", () => {
+    for (const b of [{ female: 0, child: 0 }, { female: 1, child: 0 }, { female: 0, child: 1 }]) {
+      const { rig } = rigFor(b);
+      expect(rig.sites.map((s) => s.id)).toEqual(["S1", "S2", "S3", "S4", "S5", "REF"]);
+      for (const s of rig.sites) {
+        expect(s.rest.every(Number.isFinite)).toBe(true);
+        expect(s.rest[2]).toBeLessThan(-0.5);
+        for (const v of s.axes) expect(Math.hypot(...v)).toBeCloseTo(1, 6);
+        // right-handed: X × Y = Z
+        const [X, Y, Z] = s.axes;
+        const c = [X[1] * Y[2] - X[2] * Y[1], X[2] * Y[0] - X[0] * Y[2], X[0] * Y[1] - X[1] * Y[0]];
+        c.forEach((v, i) => expect(v).toBeCloseTo(Z[i], 6));
+      }
+      const [s1, s2, s3, s4, s5] = rig.sites;
+      // top to bottom: above the lip, the corner, below the lip, under the chin
+      expect(s1.rest[1]).toBeGreaterThan(s2.rest[1]);
+      expect(s2.rest[1]).toBeGreaterThan(s3.rest[1]);
+      expect(s3.rest[1]).toBeGreaterThan(s5.rest[1]);
+      // the corner sensor is further out than the midline ones, the jaw's border further still
+      expect(s2.rest[2]).toBeLessThan(s1.rest[2]);
+      expect(s4.rest[2]).toBeLessThan(s2.rest[2]);
+      // the skin under the chin faces down; the lip sensors face forward
+      expect(s5.axes[2][1]).toBeLessThan(-0.7);
+      expect(s1.axes[2][0]).toBeGreaterThan(0.7);
+      expect(s3.axes[2][0]).toBeGreaterThan(0.5);
+    }
+  });
+});
+
+describe("readings", () => {
+  test("a still head reads 1 g on every sensor, and no acceleration", () => {
+    const { rig, head, model } = rigFor();
+    const tr = track(750, 60, () => ({}));
+    const kin = M.S.kinematics(tr, rig, M.A.VoiceModel.articFromArray);
+    const p = head.pivot(model);
+    const sig = M.S.signals(kin, rig, { deg: 0, seed: 1 }, [p.x, p.y, p.z]);
+    for (let i = 0; i < sig.n; i++)
+      for (let s = 0; s < sig.nS; s++) {
+        const o = (i * sig.nS + s) * 3;
+        expect(Math.hypot(sig.f[o], sig.f[o + 1], sig.f[o + 2])).toBeCloseTo(1, 6);
+        expect(Math.hypot(sig.lin[o], sig.lin[o + 1], sig.lin[o + 2])).toBeLessThan(1e-6);
+      }
+  });
+
+  test("the mandible sensor's acceleration is the jaw's rotation's", () => {
+    const { rig, head, model } = rigFor();
+    const fs = 750, f = 3, A = 0.5, J0 = 0.8;
+    const tr = track(fs, 750, (t) => ({ jaw: J0 + A * Math.sin(2 * Math.PI * f * t) }));
+    const kin = M.S.kinematics(tr, rig, M.A.VoiceModel.articFromArray);
+    const p = head.pivot(model);
+    const sig = M.S.signals(kin, rig, { deg: 0, seed: 1 }, [p.x, p.y, p.z]);
+    // jawAngle is linear in the opening here: φ = c·jaw
+    const c = M.P.jawAngle(model, 1) - M.P.jawAngle(model, 0);
+    const C = rig.condyle, r0 = rig.sites[3].rest;
+    const rx = (r0[0] - C.x) * 0.01, ry = (r0[1] - C.y) * 0.01;
+    let worst = 0;
+    for (let i = 5; i < sig.n - 5; i++) {
+      const t = tr.times[i], w = 2 * Math.PI * f;
+      const ph = c * (J0 + A * Math.sin(w * t)), d1 = c * A * w * Math.cos(w * t), d2 = -c * A * w * w * Math.sin(w * t);
+      // a = R(φ)·(φ''·J·r − φ'²·r), J the quarter turn
+      const ux = d2 * -ry - d1 * d1 * rx, uy = d2 * rx - d1 * d1 * ry;
+      const ax = Math.cos(ph) * ux - Math.sin(ph) * uy, ay = Math.sin(ph) * ux + Math.cos(ph) * uy;
+      const o = (i * sig.nS + 3) * 3;
+      const got = Math.hypot(sig.lin[o], sig.lin[o + 1], sig.lin[o + 2]) * M.S.G;
+      worst = Math.max(worst, Math.abs(got - Math.hypot(ax, ay)));
+    }
+    expect(worst).toBeLessThan(0.01); // m/s², against peaks of ~1.5
+  });
+
+  test("a spoken utterance gives finite readings of a plausible size", async () => {
+    const { rig, head, model } = rigFor();
+    const plan = M.E.planPhrases([{ segments: M.E.tokenizeIpa("ˈɑpɑ ˈibu ˈmama"), intonation: "statement", pause: 0.3 }], { body: { female: 0, child: 0 }, t0: 0.2, rate: 1, f0: 112 });
+    const tr = await M.Y.render(wasmModule, plan, { body: { female: 0, child: 0 }, f0: 112 });
+    expect(tr.fs).toBe(750);
+    expect(tr.audio.some((v) => Math.abs(v) > 0.01)).toBe(true);
+    const kin = M.S.kinematics(tr, rig, M.A.VoiceModel.articFromArray);
+    const p = head.pivot(model);
+    const sig = M.S.signals(kin, rig, { deg: 0, seed: 1 }, [p.x, p.y, p.z]);
+    const out = M.S.sample(sig, { ...M.S.DEFAULT_SPEC, noise: 0 });
+    expect(out.data.every(Number.isFinite)).toBe(true);
+    const peak = (s: number) => {
+      let m = 0;
+      for (let i = 0; i < out.n; i++) {
+        const o = (i * out.nS + s) * 3;
+        m = Math.max(m, Math.hypot(out.data[o], out.data[o + 1], out.data[o + 2]) - 1);
+      }
+      return m;
+    };
+    // the jaw and lips move: tenths of a g at most, more than a thousandth
+    for (const s of [0, 1, 2, 3, 4]) {
+      expect(peak(s)).toBeGreaterThan(0.001);
+      expect(peak(s)).toBeLessThan(3);
+    }
+    // the forehead moves only with the head, which is still
+    expect(Math.abs(peak(5))).toBeLessThan(1e-4);
+  });
+});
+
+describe("export", () => {
+  test("the CSV has a column per sensor axis and labels each sample with its phone", async () => {
+    const X = await import("../src/accel/export.ts");
+    const { rig } = rigFor();
+    const nS = rig.sites.length, n = 5;
+    const data = new Float32Array(n * nS * 3).map((_, i) => i / 1000);
+    const out = { fs: 10, n, nS, t: Float64Array.from({ length: n }, (_, i) => i / 10), data };
+    const segs = [
+      { ipa: "a", t0: 0.1, t1: 0.25, kind: "vowel" },
+      { ipa: "p", t0: 0.25, t1: 0.35, kind: "stop" },
+    ];
+    const lines = X.toCsv(out, rig.sites, segs).trim().split("\n");
+    const head = lines[0].split(",");
+    expect(head.length).toBe(2 + nS * 3);
+    expect(head.slice(0, 5)).toEqual(["time_s", "phone", "S1_x_g", "S1_y_g", "S1_z_g"]);
+    expect(head.at(-1)).toBe("REF_z_g");
+    expect(lines.length).toBe(n + 1);
+    expect(lines.slice(1).map((l) => l.split(",")[1])).toEqual(["", "a", "a", "p", ""]);
+    const row2 = lines[2].split(",");
+    expect(row2.length).toBe(head.length);
+    expect(Number(row2[2])).toBeCloseTo(data[nS * 3], 6);
+  });
+});

@@ -1,0 +1,68 @@
+/**
+ * The readings as files: a CSV of samples (time, the phone being said, each sensor's X, Y, Z in
+ * g) and the metadata that says what they are (sites, axes, settings).
+ */
+import type { PlannedSegment } from "../wasm/types.ts";
+import type { Coupling, Output, SensorSite, SensorSpec } from "./sensors.ts";
+
+export function csvHeader(sites: readonly SensorSite[]): string[] {
+  return ["time_s", "phone", ...sites.flatMap((s) => ["x", "y", "z"].map((c) => `${s.id}_${c}_g`))];
+}
+
+/** One row per sample; `phone` is the planned segment the sample falls in (empty between them). */
+export function toCsv(out: Output, sites: readonly SensorSite[], segments: readonly PlannedSegment[]): string {
+  const lines = [csvHeader(sites).join(",")];
+  const segs = [...segments].sort((a, b) => a.t0 - b.t0);
+  const nc = out.nS * 3;
+  let j = 0;
+  for (let i = 0; i < out.n; i++) {
+    const ti = out.t[i];
+    while (j < segs.length && segs[j].t1 <= ti) j++;
+    const ph = j < segs.length && ti >= segs[j].t0 ? segs[j].ipa : "";
+    const row = [ti.toFixed(4), ph.includes(",") ? `"${ph}"` : ph];
+    for (let c = 0; c < nc; c++) row.push(out.data[i * nc + c].toFixed(6));
+    lines.push(row.join(","));
+  }
+  return lines.join("\n") + "\n";
+}
+
+export interface MetaInput {
+  text: string;
+  textKind: string;
+  body: string;
+  transcription: string;
+  segments: readonly PlannedSegment[];
+  engineRate: number;
+  controlRate: number;
+  spec: SensorSpec;
+  smoothHz: number;
+  swayDeg: number;
+  coupling: Coupling;
+  sites: readonly SensorSite[];
+}
+
+export function toMeta(m: MetaInput): object {
+  return {
+    generator: "CHIMERA SSI accelerometer MVP (src/accel)",
+    text: m.text,
+    textKind: m.textKind,
+    body: m.body,
+    transcription: m.transcription,
+    segments: m.segments,
+    engine: { sampleRate: m.engineRate, controlRate: m.controlRate },
+    sensor: m.spec,
+    trajectorySmoothingHz: m.smoothHz,
+    headSwayDeg: m.swayDeg,
+    coupling: m.coupling,
+    units: "accelerations in g (1 g = 9.80665 m/s²); positions in cm",
+    frame: "head frame: x forward, y up, z out of the right side of the face (the left side is −z); glottis at the origin",
+    axes: "per sensor: Z out of the skin, X along the skin towards the top of the head (S5, under the chin: towards the front), Y = Z × X",
+    assumptions: [
+      "S1 and S3 follow points of the engine's upper and lower lip outlines; S4 the jaw's rotation alone",
+      "S2 takes `coupling.corner` of the mouth corner's movement, the rest from the jaw-carried skin",
+      "S5 (under the chin) is not in the engine's anatomy: an assumed coupling to the jaw, tongue body and hyoid",
+      "REF moves only with the head",
+    ],
+    sites: m.sites.map((s) => ({ id: s.id, name: s.name, restCm: s.rest, axisX: s.axes[0], axisY: s.axes[1], axisZ: s.axes[2] })),
+  };
+}

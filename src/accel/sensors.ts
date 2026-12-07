@@ -1,0 +1,528 @@
+/**
+ * Virtual skin-mounted accelerometers on the CHIMERA head, for silent-speech (SSI) data.
+ *
+ * Five sites on the participant's LEFT side (the layout of a five-sensor SSI study) and a
+ * reference on the forehead:
+ *  1. just above the upper lip, 1 cm left of the midline;
+ *  2. just lateral to the left corner of the mouth;
+ *  3. halfway between the lower lip and the tip of the chin, 1 cm left of the midline;
+ *  4. the midpoint of the left mandible's lower border;
+ *  5. halfway between the tip of the chin and the hyoid, 1 cm left of the midline;
+ *  R. the forehead (moves only with the head: a reference for head motion and gravity).
+ *
+ * Body cm throughout (x forward, y up, z out of the RIGHT side of the face, so the left side is
+ * −z; glottis at the origin), as src/ui/render/anatomy3d.ts. Each sensor's axes: Z out of the
+ * skin, X along the skin towards the top of the head (under the chin, where the skin faces down:
+ * towards the front), Y = Z × X.
+ *
+ * How each site moves with the articulators (the engine's own geometry where it has one):
+ *  - 1 follows a point of the upper lip's outline (protrusion, raising), 3 one of the lower lip's
+ *    (the jaw, the lower lip's own movement);
+ *  - 2 takes a share (`corner`) of the mouth corner's movement (spreading, rounding, the jaw) and
+ *    the rest from the face's skin as the jaw carries it;
+ *  - 4 is on the bone: the jaw's rotation about the condyle, nothing else;
+ *  - 5 is NOT in the engine's anatomy (its skin under the jaw does not follow the tongue or the
+ *    hyoid): an assumed coupling, a share of the jaw plus the tongue body's and the hyoid's
+ *    movement (`sub*` gains). Treat its signal as a placeholder model.
+ */
+import type { HumanArtic, HumanFrame } from "../wasm/types.ts";
+import type { VoiceModel } from "../ui/analysis.ts";
+import type { Vec } from "../ui/render/geom.ts";
+import { type Anatomy3D, REST_ARTIC } from "../ui/render/anatomy3d.ts";
+import { buildProfile, jawAngle } from "../ui/render/profile.ts";
+
+export type V3 = [number, number, number];
+/** standard gravity, m/s² */
+export const G = 9.80665;
+
+export interface SensorSite {
+  id: string;
+  /** short label drawn at the sensor */
+  tag: string;
+  name: string;
+  color: string;
+  /** rest position (body cm, head frame) */
+  rest: V3;
+  /** the sensor's axes at rest, columns X, Y, Z (unit vectors in the head frame) */
+  axes: [V3, V3, V3];
+}
+
+/** How the sites the engine's geometry does not carry follow the articulators (see the file's notes). */
+export interface Coupling {
+  /** share of the mouth corner's movement sensor 2 takes (the rest: the jaw-carried skin) */
+  corner: number;
+  /** share of the jaw's rotation the skin under the chin follows */
+  subJaw: number;
+  /** under-chin skin rise per cm of tongue-body rise */
+  subTongueY: number;
+  /** under-chin skin advance per cm of tongue-body advance */
+  subTongueX: number;
+  /** share of the hyoid's rise the under-chin skin follows */
+  subHyoid: number;
+}
+
+export const DEFAULT_COUPLING: Readonly<Coupling> = { corner: 0.6, subJaw: 0.6, subTongueY: 0.25, subTongueX: 0.15, subHyoid: 0.5 };
+
+/** the upper lip's outline point sensor 1 rides on (index into HumanFrame.upperLip: 6 is the lips' edge, 11 under the nose) */
+const UL_U = 9;
+/** the lower lip's outline point sensor 3 rides on (HumanFrame.lowerLip: 6 the edge, 11 the chin's crease) */
+const LL_U = 10;
+
+const sub = (a: V3, b: V3): V3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+const dot = (a: V3, b: V3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+const cross = (a: V3, b: V3): V3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+const scale = (a: V3, s: number): V3 => [a[0] * s, a[1] * s, a[2] * s];
+const len = (a: V3) => Math.hypot(a[0], a[1], a[2]);
+const unit = (a: V3): V3 => scale(a, 1 / (len(a) || 1));
+
+/** the point at fractional index u of a polyline */
+function atIdx(p: readonly Vec[], u: number): Vec {
+  const i = Math.max(0, Math.min(p.length - 2, Math.floor(u)));
+  const t = u - i;
+  return { x: p[i].x + (p[i + 1].x - p[i].x) * t, y: p[i].y + (p[i + 1].y - p[i].y) * t };
+}
+
+/** the polyline's direction at (fractional) index u */
+function tangentAt(p: readonly Vec[], u: number): Vec {
+  const i = Math.max(0, Math.min(p.length - 1, Math.round(u)));
+  const a = p[Math.max(0, i - 1)], b = p[Math.min(p.length - 1, i + 1)];
+  const l = Math.hypot(b.x - a.x, b.y - a.y) || 1;
+  return { x: (b.x - a.x) / l, y: (b.y - a.y) / l };
+}
+
+/** rotate (x, y) about c by ang (radians, counter-clockwise in the side view) */
+function rot(x: number, y: number, c: Vec, ang: number): [number, number] {
+  const dx = x - c.x, dy = y - c.y, cs = Math.cos(ang), sn = Math.sin(ang);
+  return [c.x + dx * cs - dy * sn, c.y + dx * sn + dy * cs];
+}
+
+/** a sensor's axes for an outward skin normal: X up along the skin (forward if the skin faces up or down) */
+function axesFor(n: V3): [V3, V3, V3] {
+  const Z = unit(n);
+  let X = sub([0, 1, 0], scale(Z, Z[1]));
+  if (len(X) < 0.35) X = sub([1, 0, 0], scale(Z, Z[0]));
+  X = unit(X);
+  return [X, cross(Z, X), Z];
+}
+
+export class SensorRig {
+  readonly sites: SensorSite[];
+  /** the jaw's centre of rotation (body cm) */
+  readonly condyle: Vec;
+  private readonly k: number;
+  private readonly ul0: Vec;
+  private readonly ll0: Vec;
+  private readonly corner0: V3;
+  /** how much of the jaw's rotation the skin at sensor 2 takes (the head's own skinning weight) */
+  private readonly w2: number;
+
+  constructor(
+    readonly model: VoiceModel,
+    private readonly head: Anatomy3D,
+    readonly coupling: Coupling = { ...DEFAULT_COUPLING },
+  ) {
+    const k = (this.k = model.tract.scale);
+    const ph = model.bodyParams.pharynx;
+    /** template height → body height (as the anatomy's bodyPoint) */
+    const By = (Y: number) => (Y < 7 ? 7 - (7 - Y) * ph : Y) * k;
+    this.condyle = model.tract.P(-2.5, 10.5);
+    const a0 = REST_ARTIC;
+    const f0 = model.frame(a0);
+    const prof = buildProfile(model, f0, a0);
+
+    // 1: above the upper lip
+    this.ul0 = atIdx(f0.upperLip, UL_U);
+    const p1 = this.lateral(this.ul0, -1 * k);
+    const n1 = this.blendNormal(this.profileNormal(tangentAt(f0.upperLip, UL_U), this.ul0), p1);
+
+    // 3: between the lower lip and the chin's tip
+    this.ll0 = atIdx(f0.lowerLip, LL_U);
+    const p3 = this.lateral(this.ll0, -1 * k);
+    const n3 = this.blendNormal(this.profileNormal(tangentAt(f0.lowerLip, LL_U), this.ll0), p3);
+
+    // 2: beside the left corner of the mouth (0.6 cm further out along the skin)
+    const edges = head.lipEdges(model, a0, 24);
+    this.corner0 = [edges.upper[0], edges.upper[1], edges.upper[2]];
+    const z2 = this.corner0[2] - 0.6 * k;
+    const y2 = this.corner0[1];
+    const s2 = head.skinAt(model, y2, head.skinTurn(model, y2, this.corner0[0], z2));
+    const p2: V3 = [s2 ? s2.x : this.corner0[0] - 0.4 * k, y2, z2];
+    this.w2 = head.skinWeights(model, p2[0], p2[1]).jaw;
+    const n2 = this.skinNormal(p2) ?? [0.6, 0, -0.8];
+
+    // 4: the left mandible's lower border, halfway from the chin to the angle. The jaw's border is a
+    // U in plan (anatomy3d: 7.5 cm forward at the chin, −0.6 at the angles, 5 cm out); halfway along
+    // it is ~3.3 cm out, where the border is 3.7 cm high (template). The sensor sits just above it.
+    const z4 = -3.3 * k;
+    const y4 = By(4.05);
+    const s4 = head.skinAt(model, y4, head.skinTurn(model, y4, 4 * k, z4));
+    const p4: V3 = [s4 ? s4.x : 3.6 * k, y4, z4];
+    // the skin over the border faces out and down
+    const nf4 = this.skinNormal(p4) ?? [0, 0, -1];
+    const n4 = unit([nf4[0], nf4[1] - 0.8, nf4[2]]);
+
+    // 5: under the chin, halfway along the skin from the chin's tip to over the hyoid
+    const lower = prof.skinLower;
+    const hy = prof.hyoid.reduce((s, p) => ({ x: s.x + p.x / prof.hyoid.length, y: s.y + p.y / prof.hyoid.length }), { x: 0, y: 0 });
+    let iTip = 0, iHy = 0;
+    for (let i = 0; i < lower.length; i++) {
+      const p = lower[i];
+      if (p.y > 3.5 * k && p.y < 5.6 * k && p.x > lower[iTip].x) iTip = i;
+      if (Math.hypot(p.x - hy.x, p.y - hy.y) < Math.hypot(lower[iHy].x - hy.x, lower[iHy].y - hy.y)) iHy = i;
+    }
+    const [i0, i1] = iTip < iHy ? [iTip, iHy] : [iHy, iTip];
+    const cum = [0];
+    for (let i = i0 + 1; i <= i1; i++) cum.push(cum[cum.length - 1] + Math.hypot(lower[i].x - lower[i - 1].x, lower[i].y - lower[i - 1].y));
+    const half = cum[cum.length - 1] / 2;
+    let j = 1;
+    while (j < cum.length - 1 && cum[j] < half) j++;
+    const u5 = i0 + j - 1 + (half - cum[j - 1]) / Math.max(1e-9, cum[j] - cum[j - 1]);
+    const m5 = atIdx(lower, u5);
+    const p5: V3 = [m5.x, m5.y, -1 * k];
+    const nxy5 = this.profileNormal(tangentAt(lower, u5), m5);
+    const t5 = Math.sin((15 * Math.PI) / 180);
+    const n5: V3 = [nxy5[0] * Math.cos(Math.asin(t5)), nxy5[1] * Math.cos(Math.asin(t5)), -t5];
+
+    // R: the forehead, 1 cm left of the midline
+    const upper = prof.skinUpper;
+    let iR = 0;
+    for (let i = 0; i < upper.length; i++) if (Math.abs(upper[i].y - By(17.6)) < Math.abs(upper[iR].y - By(17.6)) && upper[i].x > 0) iR = i;
+    const pR = this.lateral(upper[iR], -1 * k);
+    const nR = this.blendNormal(this.profileNormal(tangentAt(upper, iR), upper[iR]), pR);
+
+    this.sites = [
+      { id: "S1", tag: "1", name: "윗입술 위", color: "#ff7b72", rest: p1, axes: axesFor(n1) },
+      { id: "S2", tag: "2", name: "입꼬리 옆", color: "#ffa657", rest: p2, axes: axesFor(n2) },
+      { id: "S3", tag: "3", name: "아랫입술-턱끝 사이", color: "#d2a8ff", rest: p3, axes: axesFor(n3) },
+      { id: "S4", tag: "4", name: "아래턱 하연 중점", color: "#7ee787", rest: p4, axes: axesFor(n4) },
+      { id: "S5", tag: "5", name: "턱끝-설골 사이 (가정 모델)", color: "#79c0ff", rest: p5, axes: axesFor(n5) },
+      { id: "REF", tag: "R", name: "이마 (기준)", color: "#b1bac4", rest: pR, axes: axesFor(nR) },
+    ];
+  }
+
+  /** A midline profile point moved to the skin at lateral z (the face curves back from the midline). */
+  private lateral(mid: Vec, z: number): V3 {
+    const m = this.model, h = this.head;
+    const c = h.skinAt(m, mid.y, 0);
+    const s = c ? h.skinAt(m, mid.y, h.skinTurn(m, mid.y, c.x, z)) : null;
+    const dx = c && s ? Math.max(0, c.x - s.x) : 0;
+    return [mid.x - dx, mid.y, z];
+  }
+
+  /** the side view's outward normal of the profile at p (away from the middle of the head) */
+  private profileNormal(t: Vec, p: Vec): V3 {
+    let n: V3 = [t.y, -t.x, 0];
+    if (n[0] * p.x + n[1] * (p.y - 9 * this.k) < 0) n = [-n[0], -n[1], 0];
+    return n;
+  }
+
+  /** The head shell's outward normal at p (finite differences of Anatomy3D.skinAt), or null off the shell. */
+  private skinNormal(p: V3): V3 | null {
+    const m = this.model, h = this.head, e = 0.2 * this.k, et = 0.03;
+    const t = h.skinTurn(m, p[1], p[0], p[2]);
+    const at = (y: number, tt: number): V3 | null => {
+      const q = h.skinAt(m, y, tt);
+      return q ? [q.x, y, q.z] : null;
+    };
+    const a = at(p[1] + e, t), b = at(p[1] - e, t), c = at(p[1], t + et), d = at(p[1], t - et), q = at(p[1], t);
+    if (!a || !b || !c || !d || !q) return null;
+    let n = unit(cross(sub(a, b), sub(c, d)));
+    if (n[0] * q[0] + n[2] * q[2] < 0) n = scale(n, -1);
+    return n;
+  }
+
+  /** the profile's normal in the side view, tilted out of it as the shell's normal is at p */
+  private blendNormal(nxy: V3, p: V3): V3 {
+    const ns = this.skinNormal(p);
+    const nz = ns ? Math.max(-0.7, Math.min(0.7, ns[2])) : -0.25;
+    const c = Math.sqrt(1 - nz * nz);
+    return [nxy[0] * c, nxy[1] * c, nz];
+  }
+
+  /**
+   * Where the sites are for an articulation: positions (body cm, head frame; `pos` holds 3 per
+   * site) and each site's rotation about the head's lateral axis (radians, the jaw's turn it takes).
+   */
+  pose(a: HumanArtic, pos: Float64Array | Float32Array, ang: Float64Array | Float32Array, f: HumanFrame = this.model.frame(a)): void {
+    const S = this.sites, C = this.condyle, k = this.k, cp = this.coupling;
+    const phi = jawAngle(this.model, a.jaw);
+    const put = (i: number, x: number, y: number, z: number, an: number) => {
+      pos[3 * i] = x;
+      pos[3 * i + 1] = y;
+      pos[3 * i + 2] = z;
+      ang[i] = an;
+    };
+    // 1: the upper lip's outline point
+    const ul = atIdx(f.upperLip, UL_U);
+    put(0, S[0].rest[0] + ul.x - this.ul0.x, S[0].rest[1] + ul.y - this.ul0.y, S[0].rest[2], 0);
+    // 2: the mouth corner's share, the jaw-carried skin's for the rest
+    const e = this.head.lipEdges(this.model, a, 24);
+    const r2 = S[1].rest;
+    const [jx, jy] = rot(r2[0], r2[1], C, phi * this.w2);
+    const c = cp.corner;
+    put(1, r2[0] + c * (e.upper[0] - this.corner0[0]) + (1 - c) * (jx - r2[0]), r2[1] + c * (e.upper[1] - this.corner0[1]) + (1 - c) * (jy - r2[1]), r2[2] + c * (e.upper[2] - this.corner0[2]), phi * this.w2 * (1 - c * 0.5));
+    // 3: the lower lip's outline point (the jaw carries the lower lip)
+    const ll = atIdx(f.lowerLip, LL_U);
+    put(2, S[2].rest[0] + ll.x - this.ll0.x, S[2].rest[1] + ll.y - this.ll0.y, S[2].rest[2], phi);
+    // 4: on the bone
+    const r4 = S[3].rest;
+    const [x4, y4] = rot(r4[0], r4[1], C, phi);
+    put(3, x4, y4, r4[2], phi);
+    // 5: assumed coupling to the jaw, the tongue body and the hyoid
+    const r5 = S[4].rest;
+    const [x5, y5] = rot(r5[0], r5[1], C, phi);
+    const dTx = (a.tbX - REST_ARTIC.tbX) * k, dTy = (a.tbY - REST_ARTIC.tbY) * k;
+    const dHy = 0.6 * (a.larynx - REST_ARTIC.larynx) * k; // the hyoid rides 0.6 of the larynx (profile.ts)
+    put(4, r5[0] + cp.subJaw * (x5 - r5[0]) + cp.subTongueX * dTx, r5[1] + cp.subJaw * (y5 - r5[1]) + cp.subTongueY * dTy + cp.subHyoid * dHy, r5[2], cp.subJaw * phi);
+    // R: on the skull
+    const rR = S[5].rest;
+    put(5, rR[0], rR[1], rR[2], 0);
+  }
+}
+
+// ------------------------------------------------------------------ kinematics → acceleration
+
+/** The articulators over time, as the engine moved them (one frame per control step). */
+export interface ArticTrack {
+  /** frames per second */
+  fs: number;
+  n: number;
+  nArtic: number;
+  /** n × nArtic, in ArticKey order */
+  artic: Float32Array;
+  /** the voice clock (s) of each frame */
+  times: Float64Array;
+}
+
+export interface Kinematics {
+  fs: number;
+  n: number;
+  nS: number;
+  times: Float64Array;
+  /** n × S × 3: positions (body cm, head frame) */
+  pos: Float32Array;
+  /** n × S: the jaw's turn each site takes (radians) */
+  ang: Float32Array;
+}
+
+/** Each site's path over a track (the head held still: see `HeadSway` for its own movement). */
+export function kinematics(track: ArticTrack, rig: SensorRig, articFrom: (arr: ArrayLike<number>) => HumanArtic): Kinematics {
+  const nS = rig.sites.length;
+  const pos = new Float32Array(track.n * nS * 3), ang = new Float32Array(track.n * nS);
+  const p = new Float64Array(nS * 3), an = new Float64Array(nS);
+  for (let i = 0; i < track.n; i++) {
+    const a = articFrom(track.artic.subarray(i * track.nArtic, (i + 1) * track.nArtic));
+    rig.pose(a, p, an);
+    pos.set(p, i * nS * 3);
+    ang.set(an, i * nS);
+  }
+  return { fs: track.fs, n: track.n, nS, times: track.times, pos, ang };
+}
+
+/** Slow random head movement (rotations about the neck): amplitude per axis (degrees) and a seed. */
+export interface HeadSway {
+  deg: number;
+  seed: number;
+}
+
+/** a small seeded random generator (mulberry32) */
+export function rng(seed: number): () => number {
+  let s = seed >>> 0;
+  return () => {
+    s = (s + 0x6d2b79f5) >>> 0;
+    let t = s;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/** The head's rotation at time t (row-major 3×3): nod (about z), turn (about y), tilt (about x). */
+export function swayAt(sw: HeadSway, t: number): number[] {
+  if (sw.deg <= 0) return [1, 0, 0, 0, 1, 0, 0, 0, 1];
+  const r = rng(sw.seed * 7919 + 1);
+  const ang = [0, 0, 0].map(() => {
+    let v = 0;
+    for (let j = 0; j < 3; j++) {
+      const f = 0.15 + 1.1 * r(), ph = 2 * Math.PI * r();
+      v += Math.sin(2 * Math.PI * f * t + ph) / 3;
+    }
+    return (v * sw.deg * Math.PI) / 180;
+  });
+  const [cz, sz, cy, sy, cx, sx] = [Math.cos(ang[0]), Math.sin(ang[0]), Math.cos(ang[1]), Math.sin(ang[1]), Math.cos(ang[2]), Math.sin(ang[2])];
+  // R = Ry · Rz · Rx
+  const Rz = [cz, -sz, 0, sz, cz, 0, 0, 0, 1];
+  const Ry = [cy, 0, sy, 0, 1, 0, -sy, 0, cy];
+  const Rx = [1, 0, 0, 0, cx, -sx, 0, sx, cx];
+  return mul3(Ry, mul3(Rz, Rx));
+}
+
+function mul3(a: number[], b: number[]): number[] {
+  const o = new Array<number>(9).fill(0);
+  for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) for (let m = 0; m < 3; m++) o[3 * i + j] += a[3 * i + m] * b[3 * m + j];
+  return o;
+}
+
+export interface Signals {
+  fs: number;
+  n: number;
+  nS: number;
+  times: Float64Array;
+  /** n × S × 3, in g on the sensor's axes: what an accelerometer measures (specific force, gravity included) */
+  f: Float32Array;
+  /** n × S × 3, in g on the sensor's axes: the acceleration alone (gravity left out) */
+  lin: Float32Array;
+}
+
+/** 2nd-order Butterworth low-pass coefficients (RBJ) for corner fc at rate fs: b0 b1 b2 a1 a2 */
+function lowpass(fc: number, fs: number): [number, number, number, number, number] {
+  const w0 = (2 * Math.PI * fc) / fs, al = Math.sin(w0) / Math.SQRT2, cw = Math.cos(w0), a0 = 1 + al;
+  const b0 = (1 - cw) / 2 / a0;
+  return [b0, (1 - cw) / a0, b0, (-2 * cw) / a0, (1 - al) / a0];
+}
+
+/** Zero-phase low-pass (forward then backward, each started at rest on its first value) of n
+ *  values at x[o], x[o + stride], …, in place. */
+function filtfilt(x: Float64Array, o: number, stride: number, n: number, k: [number, number, number, number, number]): void {
+  const [b0, b1, b2, a1, a2] = k;
+  for (const dir of [1, -1]) {
+    const start = dir > 0 ? 0 : n - 1;
+    let x1 = x[o + start * stride], x2 = x1, y1 = x1, y2 = x1;
+    for (let j = 0; j < n; j++) {
+      const i = o + (dir > 0 ? j : n - 1 - j) * stride;
+      const v = b0 * x[i] + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2;
+      x2 = x1;
+      x1 = x[i];
+      y2 = y1;
+      y1 = v;
+      x[i] = v;
+    }
+  }
+}
+
+/**
+ * The accelerometers' readings at the track's rate: each site's acceleration (the second
+ * difference of its path in the world, with the head's sway about `pivot`), with gravity, on the
+ * sensor's own axes (turned by the jaw's share and the head).
+ *
+ * `smooth` (Hz, 0: off) low-passes the paths (zero phase) before they are differentiated. The
+ * engine's articulators are tuned for the sound: a gesture's target arrives almost at once, so
+ * each movement starts with a step of acceleration (about 40 % of the energy above 15 Hz, peaks
+ * over 1 g), where measured articulator movement has little above 10–15 Hz.
+ */
+export function signals(kin: Kinematics, rig: SensorRig, sway: HeadSway, pivot: V3, smooth = 0): Signals {
+  const { n, nS } = kin;
+  const dt = 1 / kin.fs;
+  // world positions in metres
+  const W = new Float64Array(n * nS * 3);
+  const H: number[][] = [];
+  for (let i = 0; i < n; i++) {
+    const R = swayAt(sway, kin.times[i]);
+    H.push(R);
+    for (let s = 0; s < nS; s++) {
+      const o = (i * nS + s) * 3;
+      const p = [kin.pos[o] - pivot[0], kin.pos[o + 1] - pivot[1], kin.pos[o + 2] - pivot[2]];
+      for (let c = 0; c < 3; c++) W[o + c] = (R[3 * c] * p[0] + R[3 * c + 1] * p[1] + R[3 * c + 2] * p[2] + pivot[c]) * 0.01;
+    }
+  }
+  const angs = Float64Array.from(kin.ang);
+  if (smooth > 0 && n > 8) {
+    const k = lowpass(Math.min(smooth, 0.45 * kin.fs), kin.fs);
+    for (let c = 0; c < nS * 3; c++) filtfilt(W, c, nS * 3, n, k);
+    for (let s = 0; s < nS; s++) filtfilt(angs, s, nS, n, k);
+  }
+  const f = new Float32Array(n * nS * 3), lin = new Float32Array(n * nS * 3);
+  for (let i = 0; i < n; i++) {
+    const i0 = Math.max(1, Math.min(n - 2, i));
+    for (let s = 0; s < nS; s++) {
+      const o = (i * nS + s) * 3;
+      const a: V3 = [0, 0, 0];
+      if (n >= 3) {
+        for (let c = 0; c < 3; c++) {
+          const q = (j: number) => W[(j * nS + s) * 3 + c];
+          a[c] = (q(i0 + 1) - 2 * q(i0) + q(i0 - 1)) / (dt * dt);
+        }
+      }
+      // the sensor's axes now: the jaw's turn about z, then the head's sway
+      const an = angs[i * nS + s], cs = Math.cos(an), sn = Math.sin(an);
+      const R = H[i];
+      const axes = rig.sites[s].axes.map((v) => {
+        const r: V3 = [v[0] * cs - v[1] * sn, v[0] * sn + v[1] * cs, v[2]];
+        return [R[0] * r[0] + R[1] * r[1] + R[2] * r[2], R[3] * r[0] + R[4] * r[1] + R[5] * r[2], R[6] * r[0] + R[7] * r[1] + R[8] * r[2]] as V3;
+      });
+      const sf: V3 = [a[0], a[1] + G, a[2]];
+      for (let c = 0; c < 3; c++) {
+        f[o + c] = dot(axes[c], sf) / G;
+        lin[o + c] = dot(axes[c], a) / G;
+      }
+    }
+  }
+  return { fs: kin.fs, n, nS, times: kin.times, f, lin };
+}
+
+// ------------------------------------------------------------------ the sensor itself
+
+export interface SensorSpec {
+  /** output rate (Hz) */
+  fs: number;
+  /** anti-aliasing low-pass corner (Hz, 2nd-order Butterworth; held under 0.45 of the output rate) */
+  cutoff: number;
+  /** white noise density (µg/√Hz) */
+  noise: number;
+  /** each axis's fixed offset is drawn from ±bias (mg) */
+  bias: number;
+  /** gravity in the readings (false: the acceleration alone) */
+  gravity: boolean;
+  seed: number;
+}
+
+export const DEFAULT_SPEC: Readonly<SensorSpec> = { fs: 250, cutoff: 100, noise: 150, bias: 0, gravity: true, seed: 1 };
+
+export interface Output {
+  fs: number;
+  n: number;
+  nS: number;
+  /** sample times (s, voice clock) */
+  t: Float64Array;
+  /** n × S × 3, g */
+  data: Float32Array;
+}
+
+/** The readings as a real accelerometer would give them: low-passed, resampled, offset and noisy. */
+export function sample(sig: Signals, spec: SensorSpec): Output {
+  const src = spec.gravity ? sig.f : sig.lin;
+  const { n, nS } = sig;
+  const nc = nS * 3;
+  // the sensor's own anti-aliasing filter: causal, started at rest on the first value
+  const fc = Math.max(0.5, Math.min(spec.cutoff, 0.45 * spec.fs, 0.45 * sig.fs));
+  const [b0, b1, b2, a1, a2] = lowpass(fc, sig.fs);
+  const y = new Float64Array(n * nc);
+  for (let c = 0; c < nc; c++) {
+    let x1 = src[c], x2 = src[c], y1 = src[c], y2 = src[c];
+    for (let i = 0; i < n; i++) {
+      const x = src[i * nc + c];
+      const v = b0 * x + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2;
+      x2 = x1;
+      x1 = x;
+      y2 = y1;
+      y1 = v;
+      y[i * nc + c] = v;
+    }
+  }
+  // resample (linear) at the output rate over the track's time span
+  const t0 = sig.times[0], t1 = sig.times[n - 1];
+  const m = Math.max(1, Math.floor((t1 - t0) * spec.fs) + 1);
+  const t = new Float64Array(m), data = new Float32Array(m * nc);
+  const r = rng(spec.seed);
+  const gauss = () => Math.sqrt(-2 * Math.log(1 - r())) * Math.cos(2 * Math.PI * r());
+  const sigma = spec.noise * 1e-6 * Math.sqrt(spec.fs / 2);
+  const bias = Array.from({ length: nc }, () => (2 * r() - 1) * spec.bias * 1e-3);
+  for (let k = 0; k < m; k++) {
+    const tk = t0 + k / spec.fs;
+    t[k] = tk;
+    const u = (tk - t0) * sig.fs;
+    const i = Math.max(0, Math.min(n - 2, Math.floor(u))), w = Math.min(1, Math.max(0, u - i));
+    for (let c = 0; c < nc; c++) data[k * nc + c] = y[i * nc + c] * (1 - w) + y[(i + 1) * nc + c] * w + bias[c] + sigma * gauss();
+  }
+  return { fs: spec.fs, n: m, nS, t, data };
+}
