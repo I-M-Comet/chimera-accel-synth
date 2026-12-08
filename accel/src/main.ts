@@ -1,12 +1,12 @@
 /**
- * The SSI accelerometer page (/accel.html): type a sentence, the engine says it (offline, every
+ * The SSI accelerometer page (/accel/): type a sentence, the engine says it (offline, every
  * control step kept), virtual accelerometers on the face's skin read it, and the head and the
- * traces play back together. See src/accel/sensors.ts for the sites and how they move.
+ * traces play back together. See accel/src/sensors.ts for the sites and how they move.
  */
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
-import { chimeraModule, initChimera } from "../wasm/chimera.ts";
-import type { BodyMix, HumanArtic } from "../wasm/types.ts";
+import { chimeraModule, initChimera } from "../../src/wasm/chimera.ts";
+import type { BodyMix, HumanArtic } from "../../src/wasm/types.ts";
 
 const statusEl = document.getElementById("status")!;
 const setStatus = (s: string, err = false) => {
@@ -22,9 +22,9 @@ try {
 }
 // these read the engine's tables when imported
 const [E, A, H, S, Y, PL, X] = await Promise.all([
-  import("../wasm/engine.ts"),
-  import("../ui/analysis.ts"),
-  import("../ui/render/anatomy3d.ts"),
+  import("../../src/wasm/engine.ts"),
+  import("../../src/ui/analysis.ts"),
+  import("../../src/ui/render/anatomy3d.ts"),
   import("./sensors.ts"),
   import("./synth.ts"),
   import("./plot.ts"),

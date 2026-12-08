@@ -1,30 +1,30 @@
 /**
- * The virtual skin accelerometers (src/accel/): the sites sit on the skin of the left side, a still
+ * The virtual skin accelerometers (accel/src/): the sites sit on the skin of the left side, a still
  * head reads 1 g, the bone-mounted sensor's acceleration is the jaw's rotation's, and a rendered
  * utterance gives finite readings of a plausible size.
  */
 import { beforeAll, describe, expect, test } from "bun:test";
-import { initEngine, wasmModule } from "./harness.ts";
+import { initEngine, wasmModule } from "../../tests/harness.ts";
 
 type M = {
-  S: typeof import("../src/accel/sensors.ts");
-  Y: typeof import("../src/accel/synth.ts");
-  A: typeof import("../src/ui/analysis.ts");
-  H: typeof import("../src/ui/render/anatomy3d.ts");
-  P: typeof import("../src/ui/render/profile.ts");
-  E: typeof import("../src/wasm/engine.ts");
+  S: typeof import("../src/sensors.ts");
+  Y: typeof import("../src/synth.ts");
+  A: typeof import("../../src/ui/analysis.ts");
+  H: typeof import("../../src/ui/render/anatomy3d.ts");
+  P: typeof import("../../src/ui/render/profile.ts");
+  E: typeof import("../../src/wasm/engine.ts");
 };
 let M: M;
 
 beforeAll(async () => {
   await initEngine();
   M = {
-    S: await import("../src/accel/sensors.ts"),
-    Y: await import("../src/accel/synth.ts"),
-    A: await import("../src/ui/analysis.ts"),
-    H: await import("../src/ui/render/anatomy3d.ts"),
-    P: await import("../src/ui/render/profile.ts"),
-    E: await import("../src/wasm/engine.ts"),
+    S: await import("../src/sensors.ts"),
+    Y: await import("../src/synth.ts"),
+    A: await import("../../src/ui/analysis.ts"),
+    H: await import("../../src/ui/render/anatomy3d.ts"),
+    P: await import("../../src/ui/render/profile.ts"),
+    E: await import("../../src/wasm/engine.ts"),
   };
 });
 
@@ -72,6 +72,40 @@ describe("sites", () => {
       expect(s5.axes[2][1]).toBeLessThan(-0.7);
       expect(s1.axes[2][0]).toBeGreaterThan(0.7);
       expect(s3.axes[2][0]).toBeGreaterThan(0.5);
+    }
+  });
+});
+
+describe("the worn boards' axes", () => {
+  // each sensor's mean reading at rest in the recordings (data/hybrid_accel_5ch_emg_6ch: 5
+  // participants × 700 word trials, the participants' means averaged), x, y, z in g
+  const MEASURED: Record<string, [number, number, number]> = {
+    S1: [-0.95, 0.01, 0.08],
+    S2: [-0.89, 0.18, -0.32],
+    S3: [-0.95, 0.12, -0.06],
+    S4: [-0.73, 0.41, -0.51],
+    S5: [-0.02, 0.3, -0.9],
+  };
+
+  test("read gravity at rest as the recordings do", () => {
+    for (const b of [{ female: 0, child: 0 }, { female: 1, child: 0 }]) {
+      const { rig } = rigFor(b);
+      for (const s of rig.sites.slice(0, 5)) {
+        // at rest a board reads +1 g straight up: each axis's up component
+        const r = s.axes.map((v) => v[1]);
+        const m = MEASURED[s.id];
+        const cos = (r[0] * m[0] + r[1] * m[1] + r[2] * m[2]) / Math.hypot(...m);
+        expect((Math.acos(Math.min(1, cos)) * 180) / Math.PI).toBeLessThan(25);
+      }
+      const [s1, s2, s3, s4, s5] = rig.sites;
+      // X down along the skin round the lips and on the jaw; Z out of the skin (down) under the chin
+      for (const s of [s1, s2, s3, s4]) expect(s.axes[0][1]).toBeLessThan(-0.7);
+      expect(s5.axes[2][1]).toBeLessThan(-0.8);
+      // Y towards the connector: it rises where the skin faces down and to the left
+      expect(s4.axes[1][1]).toBeGreaterThan(0.1);
+      expect(s5.axes[1][1]).toBeGreaterThan(0.1);
+      // and points to the participant's left on the face
+      for (const s of [s1, s2, s3, s5]) expect(s.axes[1][2]).toBeLessThan(-0.5);
     }
   });
 });
@@ -147,7 +181,7 @@ describe("readings", () => {
 
 describe("export", () => {
   test("the CSV has a column per sensor axis and labels each sample with its phone", async () => {
-    const X = await import("../src/accel/export.ts");
+    const X = await import("../src/export.ts");
     const { rig } = rigFor();
     const nS = rig.sites.length, n = 5;
     const data = new Float32Array(n * nS * 3).map((_, i) => i / 1000);

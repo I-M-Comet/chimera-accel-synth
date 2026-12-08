@@ -4,7 +4,7 @@
  * own; each frame only copies it and adds the playhead.
  */
 import type { Output, SensorSite } from "./sensors.ts";
-import type { PlannedSegment } from "../wasm/types.ts";
+import type { PlannedSegment } from "../../src/wasm/types.ts";
 
 export const AXIS_COLORS = ["#ff6b6b", "#7ee787", "#4fb6f2"] as const;
 const LABEL_W = 132;

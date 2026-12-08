@@ -11,9 +11,10 @@
  *  R. the forehead (moves only with the head: a reference for head motion and gravity).
  *
  * Body cm throughout (x forward, y up, z out of the RIGHT side of the face, so the left side is
- * −z; glottis at the origin), as src/ui/render/anatomy3d.ts. Each sensor's axes: Z out of the
- * skin, X along the skin towards the top of the head (under the chin, where the skin faces down:
- * towards the front), Y = Z × X.
+ * −z; glottis at the origin), as src/ui/render/anatomy3d.ts. Each sensor's axes are the worn
+ * boards' (`axesFor`): Z out of the skin, Y along the skin towards the board's connector (the
+ * participant's left), X = Y × Z (down along the skin on the face, back towards the neck under
+ * the chin).
  *
  * How each site moves with the articulators (the engine's own geometry where it has one):
  *  - 1 follows a point of the upper lip's outline (protrusion, raising), 3 one of the lower lip's
@@ -25,11 +26,11 @@
  *    hyoid): an assumed coupling, a share of the jaw plus the tongue body's and the hyoid's
  *    movement (`sub*` gains). Treat its signal as a placeholder model.
  */
-import type { HumanArtic, HumanFrame } from "../wasm/types.ts";
-import type { VoiceModel } from "../ui/analysis.ts";
-import type { Vec } from "../ui/render/geom.ts";
-import { type Anatomy3D, REST_ARTIC } from "../ui/render/anatomy3d.ts";
-import { buildProfile, jawAngle } from "../ui/render/profile.ts";
+import type { HumanArtic, HumanFrame } from "../../src/wasm/types.ts";
+import type { VoiceModel } from "../../src/ui/analysis.ts";
+import type { Vec } from "../../src/ui/render/geom.ts";
+import { type Anatomy3D, REST_ARTIC } from "../../src/ui/render/anatomy3d.ts";
+import { buildProfile, jawAngle } from "../../src/ui/render/profile.ts";
 
 export type V3 = [number, number, number];
 /** standard gravity, m/s² */
@@ -96,13 +97,33 @@ function rot(x: number, y: number, c: Vec, ang: number): [number, number] {
   return [c.x + dx * cs - dy * sn, c.y + dx * sn + dy * cs];
 }
 
-/** a sensor's axes for an outward skin normal: X up along the skin (forward if the skin faces up or down) */
-function axesFor(n: V3): [V3, V3, V3] {
+/** the side of each board its cable's connector is on, as worn: the participant's left (head frame) */
+export const CONNECTOR_SIDE: V3 = [0, 0, -1];
+
+/**
+ * Which way the boards' Y axis points along the connector's line: +1 towards the connector, −1 away.
+ *
+ * +1 is what the recordings' gravity says (data/hybrid_accel_5ch_emg_6ch, 5 participants, 3 500
+ * word trials, each sensor's mean reading at rest): X reads −0.9…−0.97 g on the three sensors
+ * round the lips (X points down), Z −0.85…−0.94 g under the chin (Z points out of the skin), and
+ * Y +0.26…+0.52 g on sensors 4 and 5, whose skin faces down and to the left, so the line towards
+ * the connector rises there: Y points towards it. Pointing away (−1, as first described) would read
+ * those as negative, and would make the triad left-handed, which a MEMS part never is.
+ */
+export const Y_TOWARDS_CONNECTOR = 1;
+
+/**
+ * A worn board's axes for its outward skin normal: Z out of the skin, Y along the skin on the
+ * connector's line (`connector`, by default the participant's left, projected onto the skin),
+ * X = (connector's line) × Z, which points down along the skin on the face and back towards the
+ * neck under the chin. With `Y_TOWARDS_CONNECTOR` = 1, X = Y × Z.
+ */
+function axesFor(n: V3, connector: V3 = CONNECTOR_SIDE): [V3, V3, V3] {
   const Z = unit(n);
-  let X = sub([0, 1, 0], scale(Z, Z[1]));
-  if (len(X) < 0.35) X = sub([1, 0, 0], scale(Z, Z[0]));
-  X = unit(X);
-  return [X, cross(Z, X), Z];
+  const c = unit(sub(connector, scale(Z, dot(Z, connector))));
+  const X = cross(c, Z);
+  const Y = scale(c, Y_TOWARDS_CONNECTOR);
+  return [X, Y, Z];
 }
 
 export class SensorRig {
@@ -157,9 +178,13 @@ export class SensorRig {
     const y4 = By(4.05);
     const s4 = head.skinAt(model, y4, head.skinTurn(model, y4, 4 * k, z4));
     const p4: V3 = [s4 ? s4.x : 3.6 * k, y4, z4];
-    // the skin over the border faces out and down
-    const nf4 = this.skinNormal(p4) ?? [0, 0, -1];
-    const n4 = unit([nf4[0], nf4[1] - 0.8, nf4[2]]);
+    // the board lies on the side of the jaw, facing out and ~35° down (the head shell's own normal;
+    // the recordings' sensor 4 reads −0.38…−0.63 g on Z: 22–39° down). The participant's left goes
+    // into the skin here, so its connector points along the cable: back along the border, which
+    // rises towards the jaw's angle (anatomy3d's JAW_BORDER: ~20° between x 1.2 and 5.3). With it,
+    // X reads −0.79 g at rest (recordings: −0.62…−0.87), not the −0.09 the participant's left gives.
+    const n4 = this.skinNormal(p4) ?? [0.1, -0.6, -0.8];
+    const jawBack: V3 = [-Math.cos((20 * Math.PI) / 180), Math.sin((20 * Math.PI) / 180), 0];
 
     // 5: under the chin, halfway along the skin from the chin's tip to over the hyoid
     const lower = prof.skinLower;
@@ -194,7 +219,7 @@ export class SensorRig {
       { id: "S1", tag: "1", name: "윗입술 위", color: "#ff7b72", rest: p1, axes: axesFor(n1) },
       { id: "S2", tag: "2", name: "입꼬리 옆", color: "#ffa657", rest: p2, axes: axesFor(n2) },
       { id: "S3", tag: "3", name: "아랫입술-턱끝 사이", color: "#d2a8ff", rest: p3, axes: axesFor(n3) },
-      { id: "S4", tag: "4", name: "아래턱 하연 중점", color: "#7ee787", rest: p4, axes: axesFor(n4) },
+      { id: "S4", tag: "4", name: "아래턱 하연 중점", color: "#7ee787", rest: p4, axes: axesFor(n4, jawBack) },
       { id: "S5", tag: "5", name: "턱끝-설골 사이 (가정 모델)", color: "#79c0ff", rest: p5, axes: axesFor(n5) },
       { id: "REF", tag: "R", name: "이마 (기준)", color: "#b1bac4", rest: pR, axes: axesFor(nR) },
     ];
@@ -413,24 +438,7 @@ function filtfilt(x: Float64Array, o: number, stride: number, n: number, k: [num
 export function signals(kin: Kinematics, rig: SensorRig, sway: HeadSway, pivot: V3, smooth = 0): Signals {
   const { n, nS } = kin;
   const dt = 1 / kin.fs;
-  // world positions in metres
-  const W = new Float64Array(n * nS * 3);
-  const H: number[][] = [];
-  for (let i = 0; i < n; i++) {
-    const R = swayAt(sway, kin.times[i]);
-    H.push(R);
-    for (let s = 0; s < nS; s++) {
-      const o = (i * nS + s) * 3;
-      const p = [kin.pos[o] - pivot[0], kin.pos[o + 1] - pivot[1], kin.pos[o + 2] - pivot[2]];
-      for (let c = 0; c < 3; c++) W[o + c] = (R[3 * c] * p[0] + R[3 * c + 1] * p[1] + R[3 * c + 2] * p[2] + pivot[c]) * 0.01;
-    }
-  }
-  const angs = Float64Array.from(kin.ang);
-  if (smooth > 0 && n > 8) {
-    const k = lowpass(Math.min(smooth, 0.45 * kin.fs), kin.fs);
-    for (let c = 0; c < nS * 3; c++) filtfilt(W, c, nS * 3, n, k);
-    for (let s = 0; s < nS; s++) filtfilt(angs, s, nS, n, k);
-  }
+  const { W, angs, H } = paths(kin, sway, pivot, smooth);
   const f = new Float32Array(n * nS * 3), lin = new Float32Array(n * nS * 3);
   for (let i = 0; i < n; i++) {
     const i0 = Math.max(1, Math.min(n - 2, i));
@@ -458,6 +466,34 @@ export function signals(kin: Kinematics, rig: SensorRig, sway: HeadSway, pivot: 
     }
   }
   return { fs: kin.fs, n, nS, times: kin.times, f, lin };
+}
+
+/**
+ * The sites' paths as `signals` differentiates them: positions in metres in the world (the head's
+ * sway about `pivot` applied; n × S × 3), each site's turn (n × S) and the head's rotation per frame,
+ * both low-passed (zero phase) at `smooth` Hz (0: as they are).
+ */
+export function paths(kin: Kinematics, sway: HeadSway, pivot: V3, smooth = 0): { W: Float64Array; angs: Float64Array; H: number[][] } {
+  const { n, nS } = kin;
+  // world positions in metres
+  const W = new Float64Array(n * nS * 3);
+  const H: number[][] = [];
+  for (let i = 0; i < n; i++) {
+    const R = swayAt(sway, kin.times[i]);
+    H.push(R);
+    for (let s = 0; s < nS; s++) {
+      const o = (i * nS + s) * 3;
+      const p = [kin.pos[o] - pivot[0], kin.pos[o + 1] - pivot[1], kin.pos[o + 2] - pivot[2]];
+      for (let c = 0; c < 3; c++) W[o + c] = (R[3 * c] * p[0] + R[3 * c + 1] * p[1] + R[3 * c + 2] * p[2] + pivot[c]) * 0.01;
+    }
+  }
+  const angs = Float64Array.from(kin.ang);
+  if (smooth > 0 && n > 8) {
+    const k = lowpass(Math.min(smooth, 0.45 * kin.fs), kin.fs);
+    for (let c = 0; c < nS * 3; c++) filtfilt(W, c, nS * 3, n, k);
+    for (let s = 0; s < nS; s++) filtfilt(angs, s, nS, n, k);
+  }
+  return { W, angs, H };
 }
 
 // ------------------------------------------------------------------ the sensor itself

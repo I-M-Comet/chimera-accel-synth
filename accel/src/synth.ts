@@ -6,9 +6,9 @@
  *
  * Import after `initChimera()` (the planners read the engine's tables).
  */
-import { writeGestures } from "../wasm/wire.ts";
-import { EnglishG2P, lyricsToSyllables, planPhrases, tokenizeIpa, turkishPhrases } from "../wasm/engine.ts";
-import type { BodyMix, Plan, Segment, Syllable } from "../wasm/types.ts";
+import { writeGestures } from "../../src/wasm/wire.ts";
+import { EnglishG2P, lyricsToSyllables, planPhrases, tokenizeIpa, turkishPhrases } from "../../src/wasm/engine.ts";
+import type { BodyMix, Plan, Segment, Syllable } from "../../src/wasm/types.ts";
 import type { ArticTrack } from "./sensors.ts";
 
 /** the engine's sample rate here; its control step is 64 samples, so 750 frames per second */

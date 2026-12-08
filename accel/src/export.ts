@@ -2,7 +2,7 @@
  * The readings as files: a CSV of samples (time, the phone being said, each sensor's X, Y, Z in
  * g) and the metadata that says what they are (sites, axes, settings).
  */
-import type { PlannedSegment } from "../wasm/types.ts";
+import type { PlannedSegment } from "../../src/wasm/types.ts";
 import type { Coupling, Output, SensorSite, SensorSpec } from "./sensors.ts";
 
 export function csvHeader(sites: readonly SensorSite[]): string[] {
@@ -43,7 +43,7 @@ export interface MetaInput {
 
 export function toMeta(m: MetaInput): object {
   return {
-    generator: "CHIMERA SSI accelerometer MVP (src/accel)",
+    generator: "CHIMERA SSI accelerometer MVP (accel/)",
     text: m.text,
     textKind: m.textKind,
     body: m.body,
@@ -56,7 +56,7 @@ export function toMeta(m: MetaInput): object {
     coupling: m.coupling,
     units: "accelerations in g (1 g = 9.80665 m/s²); positions in cm",
     frame: "head frame: x forward, y up, z out of the right side of the face (the left side is −z); glottis at the origin",
-    axes: "per sensor: Z out of the skin, X along the skin towards the top of the head (S5, under the chin: towards the front), Y = Z × X",
+    axes: "per sensor, as the worn boards: Z out of the skin, Y along the skin towards the board's connector (the participant's left), X = Y × Z (down along the skin on the face, back towards the neck under the chin)",
     assumptions: [
       "S1 and S3 follow points of the engine's upper and lower lip outlines; S4 the jaw's rotation alone",
       "S2 takes `coupling.corner` of the mouth corner's movement, the rest from the jaw-carried skin",
