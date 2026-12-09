@@ -12,16 +12,22 @@ counts per g (the rest reads 0.97-1.0 g). Labels: <data>/word/Word_List_session_
 Per trial:
  1. the speech span in each: the RMS envelope of all 15 band-passed channels, a threshold at
     floor + frac * (peak - floor), runs shorter than 50 ms dropped, gaps shorter than --gap closed,
-    the run with the most energy kept. The synthetic span is found in its readings at its own rate.
+    the run with the most energy kept. The synthetic span (in its readings at its own rate) runs
+    from the first run above its threshold to the last (extent): it has no stray movement, and
+    said slowly it holds each sound still between fast movements.
     Sentences were said a word at a time (1.5-2.5 s pauses): a sentence trial gets one burst per word
     (word_bursts: the lowest threshold that gives as many bursts as words), and each burst is matched
     to its word's own synthetic (the word lists' items, synthesized alone); steps 2 and 5 run per word,
     and the trial's synthetic is the words' readings, each in its stretch of the trial.
- 2. speaking rate: the synthetic sensors' paths (synth-batch's .kin.f32: positions and turns) are
-    re-timed linearly so their span lands on the measured one, and only then differentiated (a
-    cubic spline's second derivative): a movement made k times slower has 1/k^2 the acceleration,
-    and its tilt (gravity's share on each axis) changes as much as before, only slower. Stretching
-    the readings themselves would keep the fast movement's acceleration.
+ 2. speaking rate: given several --synth folders (the same items said at other engine rates,
+    synth-batch --rate), each span or burst first takes the rate whose synthetic span is nearest its
+    length. The engine's slower rate lengthens the segments but keeps the movements between them as
+    fast, which a linear stretch does not. Then the synthetic sensors' paths (synth-batch's
+    .kin.f32: positions and turns) are re-timed linearly so their span lands on the measured one,
+    and only then differentiated (a cubic spline's second derivative): a movement made k times
+    slower has 1/k^2 the acceleration, and its tilt (gravity's share on each axis) changes as much
+    as before, only slower. Stretching the readings themselves would keep the fast movement's
+    acceleration. With one folder, the linear re-timing does it all.
  3. gravity alignment (default; --no-align to skip): per sensor, the smallest rotation taking the
     synthetic sensor's rest gravity direction onto the trial's measured median direction. How a
     board sits differs by person and session; this corrects its tilt (2 of the 3 rotations).
@@ -121,6 +127,7 @@ class Synth:
         sites = {x["id"]: x for x in self.index["settings"]["sites"]}
         # [5 sensors, 3 axes (X, Y, Z), 3 head-frame components]
         self.axes0 = np.array([[sites[sid]["axisX"], sites[sid]["axisY"], sites[sid]["axisZ"]] for sid in SENSORS], float)
+        self.rate = float(self.index["settings"].get("rate", 1.0))
         self.folder, self.fs, self.cache = folder, fs, {}
 
     def __contains__(self, content: str) -> bool:
@@ -161,6 +168,41 @@ class Synth:
         """the readings at the item's own timing, at fs"""
         T = self.paths(content)[0]
         return self.readings(content, np.arange(int(T * self.fs) + 1) / self.fs)
+
+
+class Rates:
+    """One or more synth-batch outputs of the same items, each said at its own speaking rate (the
+    engine's `rate`: segments last 1/rate as long, the movements between them keep their speed). A
+    measured span or burst takes the rate whose synthetic span is nearest its length (by ratio); the
+    linear re-timing then only covers what is left. With one folder: that folder, as before."""
+
+    def __init__(self, folders: list[str], fs: float, band: tuple[float, float], frac: float, gap: float):
+        self.syns = sorted((Synth(d, fs) for d in folders), key=lambda s: -s.rate)
+        self.fs, self.band, self.frac, self.gap = fs, band, frac, gap
+        self.spans: dict[tuple[int, str], tuple[np.ndarray, int, int]] = {}
+
+    def __contains__(self, content: str) -> bool:
+        return all(content in s for s in self.syns)
+
+    def transcription(self, content: str) -> str:
+        return self.syns[0].transcription(content)
+
+    def natural(self, i: int, content: str):
+        """(readings at the item's own timing, span start, span end) for rate number i"""
+        key = (i, content)
+        if key not in self.spans:
+            nat = self.syns[i].natural(content)
+            s0, s1 = extent(envelope(bandpass(nat, self.fs, *self.band), self.fs), self.fs, self.frac)
+            self.spans[key] = (nat, s0, s1)
+        return self.spans[key]
+
+    def pick(self, content: str, length: int):
+        """(Synth, natural readings, span start, span end) at the rate whose span is nearest `length` samples"""
+        def miss(i):
+            _, s0, s1 = self.natural(i, content)
+            return abs(np.log(max(1, length) / max(1, s1 - s0)))
+        i = min(range(len(self.syns)), key=miss)
+        return (self.syns[i], *self.natural(i, content))
 
 
 # ---------------------------------------------------------------- signal steps
@@ -246,6 +288,18 @@ def span(env: np.ndarray, fs: float, frac: float, gap: float, edge: float = 0.1)
     return best[0], best[1], thr, floor
 
 
+def extent(env: np.ndarray, fs: float, frac: float, edge: float = 0.1):
+    """(start, end) in samples from the first to the last run above the threshold (runs of 50 ms or
+    more): the synthetic's span. It has no noise or stray movement, and said slowly it holds each
+    sound still between fast movements, so its most energetic run alone would be one movement."""
+    e, floor = _floored(env, fs, edge)
+    thr = floor + frac * (float(e.max()) - floor)
+    runs = [r for r in _runs(e > thr) if r[1] - r[0] >= 0.05 * fs] or _runs(e > thr)
+    if not runs:
+        return 0, len(e)
+    return runs[0][0], runs[-1][1]
+
+
 def word_bursts(env: np.ndarray, fs: float, n: int, gap: float = 0.3, join: float = 0.8, edge: float = 0.1):
     """A sentence said a word at a time (the recordings pause 1.5-2.5 s between words): n (start, end)
     sample pairs, one per word, the threshold, the floor and whether n came out without splitting.
@@ -318,7 +372,7 @@ def lagged(meas: np.ndarray, syn: np.ndarray, idx: np.ndarray, k: int):
 
 # ---------------------------------------------------------------- one trial
 
-def analyse(tr: dict, meas_raw: np.ndarray, syn: Synth, items: list[str], nulls: list[str] | None, a) -> dict:
+def analyse(tr: dict, meas_raw: np.ndarray, syn: Rates, items: list[str], nulls: list[str] | None, a) -> dict:
     """One trial against the synthetic. A word trial: its one speech span matched to the word's synthetic.
     A sentence trial (said a word at a time): its words' bursts, each matched to that word's synthetic
     (synthesized alone), each re-timed onto its own burst; the trial's synthetic is the words' readings,
@@ -344,11 +398,11 @@ def analyse(tr: dict, meas_raw: np.ndarray, syn: Synth, items: list[str], nulls:
     t = np.arange(n) / fs
 
     def piece(item: str, b0: int, b1: int, align: bool):
-        """one item's readings over the trial's clock as a function of its re-timing: span on span onto
-        the burst (b0, b1) at scale 1, shift 0; `scale` times slower again about the burst's middle,
-        `shift` s later; gravity-aligned (not band-passed)"""
-        nat = syn.natural(item)
-        s0, s1, _, _ = span(envelope(bandpass(nat, fs, *band), fs), fs, a.frac, a.gap)
+        """one item's readings over the trial's clock as a function of its re-timing: said at the rate
+        nearest the burst's length, then span on span onto the burst (b0, b1) at scale 1, shift 0;
+        `scale` times slower again about the burst's middle, `shift` s later; gravity-aligned (not
+        band-passed)"""
+        one, nat, s0, s1 = syn.pick(item, b1 - b0)
         k0 = (b1 - b0) / max(1, s1 - s0)
         cs, cb = (s0 + s1) / 2 / fs, (b0 + b1) / 2 / fs
         g = gravity_dirs(nat)
@@ -356,10 +410,10 @@ def analyse(tr: dict, meas_raw: np.ndarray, syn: Synth, items: list[str], nulls:
 
         def at(scale: float = 1.0, shift: float = 0.0) -> np.ndarray:
             k = k0 * scale
-            x = syn.readings(item, cs + (t - cb - shift) / k, k)
+            x = one.readings(item, cs + (t - cb - shift) / k, k)
             return x if R is None else np.einsum("tsc,sdc->tsd", x, R)
 
-        return dict(at=at, s=(s0, s1), k=k0, g=g)
+        return dict(at=at, s=(s0, s1), k=k0, g=g, rate=one.rate)
 
     def fit_one(at, b0: int, b1: int):
         """the re-timing (one for all 15 axes) within the grid that correlates best on average over the burst +- pad"""
@@ -407,6 +461,7 @@ def analyse(tr: dict, meas_raw: np.ndarray, syn: Synth, items: list[str], nulls:
                 meas_speech_s=sum(b1 - b0 for b0, b1 in segs) / fs,
                 synth_speech_s=sum(p["s"][1] - p["s"][0] for p in ps) / fs,
                 speed_ratio=float(np.median([p["k"] for p in ps])),
+                synth_rate=float(np.median([p["rate"] for p in ps])),
                 fit_scale=float(np.median([c for c, _ in fits])), fit_shift_s=float(np.median([d for _, d in fits])))
     for s in range(5):
         for ai, ax in enumerate(AXES + ["mag"]):
@@ -588,7 +643,8 @@ def plot_summary(df: pd.DataFrame, kind: str, path: str) -> None:
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--data", required=True, help="the recordings' folder (word/, sentence/)")
-    p.add_argument("--synth", required=True, help="synth-batch.ts's output folder")
+    p.add_argument("--synth", required=True, nargs="+",
+                   help="synth-batch.ts's output folder; several (the same items at other --rate) to pick, per measured span, the rate nearest its length")
     p.add_argument("--out", required=True)
     p.add_argument("--fs", type=float, default=111.0, help="the recordings' sampling rate (Hz)")
     p.add_argument("--kinds", nargs="+", default=["word", "sentence"], choices=["word", "sentence"])
@@ -613,7 +669,8 @@ def main() -> None:
     sys.stdout.reconfigure(encoding="utf-8")
     sys.stderr.reconfigure(encoding="utf-8")
 
-    syn = Synth(a.synth, a.fs)
+    syn = Rates(a.synth, a.fs, (a.band[0], a.band[1]), a.frac, a.gap)
+    print("speaking rates: " + ", ".join(f"{s.rate:g} ({os.path.basename(os.path.normpath(s.folder))})" for s in syn.syns), file=sys.stderr)
     want = {tuple(x.split("/")) for x in a.plot}
     rng = np.random.default_rng(a.seed)
     os.makedirs(a.out, exist_ok=True)
@@ -680,6 +737,10 @@ def main() -> None:
         n = d.groupby(["subject", "session", "number"]).ngroups
         sp = d.groupby(["subject", "session", "number"]).speed_ratio.first()
         print(f"\n== {kind}: {n} trials, speech span stretched x{sp.median():.2f} (median; IQR {sp.quantile(0.25):.2f}-{sp.quantile(0.75):.2f})")
+        if len(syn.syns) > 1:
+            rt = d.groupby(["subject", "session", "number"]).synth_rate.first()
+            print("speaking rate picked (share of trials): "
+                  + ", ".join(f"{k:g} {v:.0%}" for k, v in rt.value_counts(normalize=True).sort_index(ascending=False).items()))
         if kind == "sentence":
             ex = d.groupby(["subject", "session", "number"]).bursts_exact.first()
             print(f"word bursts: as many as words in {int(ex.sum())}/{len(ex)} trials (the rest: the longest split at its quietest point)")

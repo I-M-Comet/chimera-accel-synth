@@ -49,7 +49,8 @@ def main() -> None:
     fs = args.fs
     a = types.SimpleNamespace(fs=fs, band=[0.3, 20.0], frac=0.3, gap=0.3, pad=0.15, max_lag=0.1, no_align=True, no_fit=True,
                               fit_scale=1.25, fit_shift=0.2, fit_steps=5)
-    syn = C.Synth(args.synth, fs)
+    rates = C.Rates([args.synth], fs, (0.3, 20.0), 0.3, 0.3)
+    syn = rates.syns[0]
     trs = list(C.trials(args.data, ["word"], None, None))
     pick = np.random.default_rng(args.seed).choice(len(trs), min(args.trials, len(trs)), replace=False)
     pre, post = int(0.5 * fs), int(1.5 * fs)
@@ -62,7 +63,7 @@ def main() -> None:
         gs = C.gravity_dirs(syn.natural(tr["content"]))
         angA.append(np.degrees(np.arccos(np.clip((gm * gs).sum(1), -1, 1))))
         angC.append(np.degrees(np.arccos(np.clip((gm * gs * flip).sum(1), -1, 1))))
-        res = C.analyse(tr, meas, syn, [tr["content"]], None, a)
+        res = C.analyse(tr, meas, rates, [tr["content"]], None, a)
         b0 = res["bursts"][0][0]
         if b0 - pre < 0 or b0 + post > len(res["mbp"]):
             continue
