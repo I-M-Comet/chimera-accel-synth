@@ -55,7 +55,8 @@ accel/
 │   ├── synth-batch.ts  단어·문장 목록 → 항목별 합성 가속도
 │   ├── compare.py      실측 IMU와 합성 신호 비교 (여러 말 속도 중 고르기 포함)
 │   ├── axis_check.py   보드 Y축 방향 검증
-│   └── rate_sweep.py   엔진 말 속도별 비교 결과 모으기
+│   ├── rate_sweep.py   엔진 말 속도별 비교 결과 모으기
+│   └── word_viewer.py  단어 시행별 합성과 5명 실측을 나란히 보는 창 (평활 값 지정)
 ├── docs/
 │   ├── accel.md        구현 설명과 실측 비교 결과
 │   └── accel_explainer.pptx  처음 보는 사람용 설명 슬라이드 (가속도 계산 단계별 예)
@@ -97,6 +98,10 @@ python accel/tools/compare.py --data <data> --synth <results>/synth/male --out <
 
 ```powershell
 python accel/tools/axis_check.py --data <data> --synth <results>/synth/male --out <results>/compare/axis_check.png
+```
+
+```powershell
+python accel/tools/word_viewer.py --smooth 0 --session 1 --trial 1
 ```
 
 `bun test ./accel`와 `synth-batch.ts`는 wasm 빌드(`src/wasm/chimera.wasm`)가 있어야 합니다. 없으면 `bun run wasm`을 먼저 실행합니다.
