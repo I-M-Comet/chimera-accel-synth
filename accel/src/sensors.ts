@@ -21,6 +21,8 @@
  *    (the jaw, the lower lip's own movement);
  *  - 2 takes a share (`corner`) of the mouth corner's movement (spreading, rounding, the jaw) and
  *    the rest from the face's skin as the jaw carries it;
+ *  - 1–3 also turn and twist with the lips as the recordings' gyroscopes say (`LIP_TILT`, scaled
+ *    by `lipTilt`): 1 tips up as the lip protrudes, 2 twists as the lips spread, 3 with both;
  *  - 4 is on the bone: the jaw's rotation about the condyle, nothing else;
  *  - 5 is NOT in the engine's anatomy (its skin under the jaw does not follow the tongue or the
  *    hyoid): an assumed coupling, a share of the jaw plus the tongue body's and the hyoid's
@@ -60,9 +62,39 @@ export interface Coupling {
   subTongueX: number;
   /** share of the hyoid's rise the under-chin skin follows */
   subHyoid: number;
+  /** share of the fitted lip-driven rotation of sensors 1–3 (`LIP_TILT`): 1 as fitted, 0 none */
+  lipTilt: number;
 }
 
-export const DEFAULT_COUPLING: Readonly<Coupling> = { corner: 0.6, subJaw: 0.6, subTongueY: 0.25, subTongueX: 0.15, subHyoid: 0.5 };
+export const DEFAULT_COUPLING: Readonly<Coupling> = { corner: 0.6, subJaw: 0.6, subTongueY: 0.25, subTongueX: 0.15, subHyoid: 0.5, lipTilt: 1 };
+
+/** a rotation as a sum of terms: `jaw` a share of the jaw's rotation φ, the lips' in degrees per unit from rest */
+export interface TiltGains {
+  jaw?: number;
+  lipAp?: number;
+  lipProt?: number;
+  lipWidth?: number;
+}
+
+/**
+ * How the boards round the lips turn with the lips, beyond riding their outline points: `turn`
+ * about the head's lateral axis (as the jaw turns; added to the turn a site already takes) and
+ * `twist` about the board's own X axis (down along the skin).
+ *
+ * Fitted to the recordings' gyroscopes (data/hybrid_accel_5ch_emg_6ch: gyro X and Y at 131 counts
+ * per °/s; Z was not saved). 3 500 word trials of 5 participants, each against its word's engine
+ * articulators re-timed as compare.py does; both band-passed 0.3–2 Hz (the boards' tilt; least
+ * squares, timing errors shrink the gains, so these are on the low side). A term is kept when every
+ * leave-one-participant-out fit agrees on its sign. Variance of the turn/twist angle explained,
+ * leave-one-participant-out (a mismatched word's articulators: null): S1 0.13 (0.01), S2 0.11
+ * (0.00), S3 0.09 (0.02). S2 turns about its own X (spreading turns the cheek beside the corner),
+ * hardly about the lateral axis. accel/docs/accel.md §13.
+ */
+export const LIP_TILT: Readonly<Record<"S1" | "S2" | "S3", { turn?: TiltGains; twist?: TiltGains }>> = {
+  S1: { turn: { jaw: -0.7, lipProt: 12.7 }, twist: { jaw: 0.48, lipAp: 0.48, lipWidth: 3.4 } },
+  S2: { twist: { jaw: 0.45, lipProt: 2.0, lipWidth: 14.6 } },
+  S3: { turn: { jaw: 0.37, lipAp: 2.8, lipWidth: 3.8 }, twist: { lipAp: 1.4, lipProt: 5.7, lipWidth: 6.0 } },
+};
 
 /** the upper lip's outline point sensor 1 rides on (index into HumanFrame.upperLip: 6 is the lips' edge, 11 under the nose) */
 const UL_U = 9;
@@ -75,6 +107,17 @@ const cross = (a: V3, b: V3): V3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[
 const scale = (a: V3, s: number): V3 => [a[0] * s, a[1] * s, a[2] * s];
 const len = (a: V3) => Math.hypot(a[0], a[1], a[2]);
 const unit = (a: V3): V3 => scale(a, 1 / (len(a) || 1));
+
+/**
+ * A board's axes (X, Y, Z) twisted by ang (radians) about its X axis, right-handed: Y towards Z.
+ * The axes are a right-handed triad, so X × Y = Z and X × Z = −Y.
+ */
+export function twisted(axes: readonly [V3, V3, V3] | readonly V3[], ang: number): [V3, V3, V3] {
+  const [X, Y, Z] = axes;
+  if (!ang) return [X, Y, Z];
+  const c = Math.cos(ang), s = Math.sin(ang);
+  return [X, [c * Y[0] + s * Z[0], c * Y[1] + s * Z[1], c * Y[2] + s * Z[2]], [c * Z[0] - s * Y[0], c * Z[1] - s * Y[1], c * Z[2] - s * Y[2]]];
+}
 
 /** the point at fractional index u of a polyline */
 function atIdx(p: readonly Vec[], u: number): Vec {
@@ -266,29 +309,35 @@ export class SensorRig {
 
   /**
    * Where the sites are for an articulation: positions (body cm, head frame; `pos` holds 3 per
-   * site) and each site's rotation about the head's lateral axis (radians, the jaw's turn it takes).
+   * site), each site's turn about the head's lateral axis (radians: the jaw's share, the lips' for
+   * sensors 1 and 3) and, in `twist` if given, its twist about its own rest X axis (radians).
    */
-  pose(a: HumanArtic, pos: Float64Array | Float32Array, ang: Float64Array | Float32Array, f: HumanFrame = this.model.frame(a)): void {
+  pose(a: HumanArtic, pos: Float64Array | Float32Array, ang: Float64Array | Float32Array, f: HumanFrame = this.model.frame(a), twist?: Float64Array | Float32Array): void {
     const S = this.sites, C = this.condyle, k = this.k, cp = this.coupling;
     const phi = jawAngle(this.model, a.jaw);
-    const put = (i: number, x: number, y: number, z: number, an: number) => {
+    const put = (i: number, x: number, y: number, z: number, an: number, tw = 0) => {
       pos[3 * i] = x;
       pos[3 * i + 1] = y;
       pos[3 * i + 2] = z;
       ang[i] = an;
+      if (twist) twist[i] = tw;
     };
+    // the lips' own turns and twists (LIP_TILT)
+    const dAp = a.lipAp - REST_ARTIC.lipAp, dPr = a.lipProt - REST_ARTIC.lipProt, dWi = a.lipWidth - REST_ARTIC.lipWidth;
+    const tilt = (g?: TiltGains) =>
+      g ? cp.lipTilt * ((g.jaw ?? 0) * phi + (((g.lipAp ?? 0) * dAp + (g.lipProt ?? 0) * dPr + (g.lipWidth ?? 0) * dWi) * Math.PI) / 180) : 0;
     // 1: the upper lip's outline point
     const ul = atIdx(f.upperLip, UL_U);
-    put(0, S[0].rest[0] + ul.x - this.ul0.x, S[0].rest[1] + ul.y - this.ul0.y, S[0].rest[2], 0);
+    put(0, S[0].rest[0] + ul.x - this.ul0.x, S[0].rest[1] + ul.y - this.ul0.y, S[0].rest[2], tilt(LIP_TILT.S1.turn), tilt(LIP_TILT.S1.twist));
     // 2: the mouth corner's share, the jaw-carried skin's for the rest
     const e = this.head.lipEdges(this.model, a, 24);
     const r2 = S[1].rest;
     const [jx, jy] = rot(r2[0], r2[1], C, phi * this.w2);
     const c = cp.corner;
-    put(1, r2[0] + c * (e.upper[0] - this.corner0[0]) + (1 - c) * (jx - r2[0]), r2[1] + c * (e.upper[1] - this.corner0[1]) + (1 - c) * (jy - r2[1]), r2[2] + c * (e.upper[2] - this.corner0[2]), phi * this.w2 * (1 - c * 0.5));
+    put(1, r2[0] + c * (e.upper[0] - this.corner0[0]) + (1 - c) * (jx - r2[0]), r2[1] + c * (e.upper[1] - this.corner0[1]) + (1 - c) * (jy - r2[1]), r2[2] + c * (e.upper[2] - this.corner0[2]), phi * this.w2 * (1 - c * 0.5), tilt(LIP_TILT.S2.twist));
     // 3: the lower lip's outline point (the jaw carries the lower lip)
     const ll = atIdx(f.lowerLip, LL_U);
-    put(2, S[2].rest[0] + ll.x - this.ll0.x, S[2].rest[1] + ll.y - this.ll0.y, S[2].rest[2], phi);
+    put(2, S[2].rest[0] + ll.x - this.ll0.x, S[2].rest[1] + ll.y - this.ll0.y, S[2].rest[2], phi + tilt(LIP_TILT.S3.turn), tilt(LIP_TILT.S3.twist));
     // 4: on the bone
     const r4 = S[3].rest;
     const [x4, y4] = rot(r4[0], r4[1], C, phi);
@@ -326,22 +375,25 @@ export interface Kinematics {
   times: Float64Array;
   /** n × S × 3: positions (body cm, head frame) */
   pos: Float32Array;
-  /** n × S: the jaw's turn each site takes (radians) */
+  /** n × S: each site's turn about the head's lateral axis (radians) */
   ang: Float32Array;
+  /** n × S: each site's twist about its own rest X axis (radians) */
+  twist: Float32Array;
 }
 
 /** Each site's path over a track (the head held still: see `HeadSway` for its own movement). */
 export function kinematics(track: ArticTrack, rig: SensorRig, articFrom: (arr: ArrayLike<number>) => HumanArtic): Kinematics {
   const nS = rig.sites.length;
-  const pos = new Float32Array(track.n * nS * 3), ang = new Float32Array(track.n * nS);
-  const p = new Float64Array(nS * 3), an = new Float64Array(nS);
+  const pos = new Float32Array(track.n * nS * 3), ang = new Float32Array(track.n * nS), twist = new Float32Array(track.n * nS);
+  const p = new Float64Array(nS * 3), an = new Float64Array(nS), tw = new Float64Array(nS);
   for (let i = 0; i < track.n; i++) {
     const a = articFrom(track.artic.subarray(i * track.nArtic, (i + 1) * track.nArtic));
-    rig.pose(a, p, an);
+    rig.pose(a, p, an, undefined, tw);
     pos.set(p, i * nS * 3);
     ang.set(an, i * nS);
+    twist.set(tw, i * nS);
   }
-  return { fs: track.fs, n: track.n, nS, times: track.times, pos, ang };
+  return { fs: track.fs, n: track.n, nS, times: track.times, pos, ang, twist };
 }
 
 /** Slow random head movement (rotations about the neck): amplitude per axis (degrees) and a seed. */
@@ -438,7 +490,7 @@ function filtfilt(x: Float64Array, o: number, stride: number, n: number, k: [num
 export function signals(kin: Kinematics, rig: SensorRig, sway: HeadSway, pivot: V3, smooth = 0): Signals {
   const { n, nS } = kin;
   const dt = 1 / kin.fs;
-  const { W, angs, H } = paths(kin, sway, pivot, smooth);
+  const { W, angs, twists, H } = paths(kin, sway, pivot, smooth);
   const f = new Float32Array(n * nS * 3), lin = new Float32Array(n * nS * 3);
   for (let i = 0; i < n; i++) {
     const i0 = Math.max(1, Math.min(n - 2, i));
@@ -451,10 +503,10 @@ export function signals(kin: Kinematics, rig: SensorRig, sway: HeadSway, pivot: 
           a[c] = (q(i0 + 1) - 2 * q(i0) + q(i0 - 1)) / (dt * dt);
         }
       }
-      // the sensor's axes now: the jaw's turn about z, then the head's sway
+      // the sensor's axes now: its twist about its rest X, its turn about z, then the head's sway
       const an = angs[i * nS + s], cs = Math.cos(an), sn = Math.sin(an);
       const R = H[i];
-      const axes = rig.sites[s].axes.map((v) => {
+      const axes = twisted(rig.sites[s].axes, twists[i * nS + s]).map((v) => {
         const r: V3 = [v[0] * cs - v[1] * sn, v[0] * sn + v[1] * cs, v[2]];
         return [R[0] * r[0] + R[1] * r[1] + R[2] * r[2], R[3] * r[0] + R[4] * r[1] + R[5] * r[2], R[6] * r[0] + R[7] * r[1] + R[8] * r[2]] as V3;
       });
@@ -470,10 +522,11 @@ export function signals(kin: Kinematics, rig: SensorRig, sway: HeadSway, pivot: 
 
 /**
  * The sites' paths as `signals` differentiates them: positions in metres in the world (the head's
- * sway about `pivot` applied; n × S × 3), each site's turn (n × S) and the head's rotation per frame,
- * both low-passed (zero phase) at `smooth` Hz (0: as they are).
+ * sway about `pivot` applied; n × S × 3), each site's turn and twist (n × S each) and the head's
+ * rotation per frame; positions, turns and twists low-passed (zero phase) at `smooth` Hz (0: as
+ * they are).
  */
-export function paths(kin: Kinematics, sway: HeadSway, pivot: V3, smooth = 0): { W: Float64Array; angs: Float64Array; H: number[][] } {
+export function paths(kin: Kinematics, sway: HeadSway, pivot: V3, smooth = 0): { W: Float64Array; angs: Float64Array; twists: Float64Array; H: number[][] } {
   const { n, nS } = kin;
   // world positions in metres
   const W = new Float64Array(n * nS * 3);
@@ -488,12 +541,16 @@ export function paths(kin: Kinematics, sway: HeadSway, pivot: V3, smooth = 0): {
     }
   }
   const angs = Float64Array.from(kin.ang);
+  const twists = Float64Array.from(kin.twist);
   if (smooth > 0 && n > 8) {
     const k = lowpass(Math.min(smooth, 0.45 * kin.fs), kin.fs);
     for (let c = 0; c < nS * 3; c++) filtfilt(W, c, nS * 3, n, k);
-    for (let s = 0; s < nS; s++) filtfilt(angs, s, nS, n, k);
+    for (let s = 0; s < nS; s++) {
+      filtfilt(angs, s, nS, n, k);
+      filtfilt(twists, s, nS, n, k);
+    }
   }
-  return { W, angs, H };
+  return { W, angs, twists, H };
 }
 
 // ------------------------------------------------------------------ the sensor itself

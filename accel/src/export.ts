@@ -60,6 +60,7 @@ export function toMeta(m: MetaInput): object {
     assumptions: [
       "S1 and S3 follow points of the engine's upper and lower lip outlines; S4 the jaw's rotation alone",
       "S2 takes `coupling.corner` of the mouth corner's movement, the rest from the jaw-carried skin",
+      "S1-S3 also turn (about the head's lateral axis) and twist (about the board's own X axis) with the lips and jaw, as fitted to the recordings' gyroscopes (sensors.ts LIP_TILT), scaled by `coupling.lipTilt`",
       "S5 (under the chin) is not in the engine's anatomy: an assumed coupling to the jaw, tongue body and hyoid",
       "REF moves only with the head",
     ],

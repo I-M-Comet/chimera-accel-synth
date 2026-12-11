@@ -125,6 +125,39 @@ describe("readings", () => {
       }
   });
 
+  test("the lips turn and twist sensors 1–3 as LIP_TILT says, and lipTilt 0 leaves the jaw's turn alone", () => {
+    const { rig, head, model } = rigFor();
+    const R = M.H.REST_ARTIC, L = M.S.LIP_TILT, deg = Math.PI / 180;
+    const pos = new Float64Array(18), ang = new Float64Array(6), tw = new Float64Array(6);
+    const lips = { lipWidth: R.lipWidth + 0.5, lipProt: R.lipProt + 0.4 };
+    rig.pose({ ...R, ...lips }, pos, ang, undefined, tw);
+    expect(ang[0]).toBeCloseTo(L.S1.turn!.lipProt! * 0.4 * deg, 9);
+    expect(tw[1]).toBeCloseTo((L.S2.twist!.lipProt! * 0.4 + L.S2.twist!.lipWidth! * 0.5) * deg, 9);
+    expect(ang[2]).toBeCloseTo(L.S3.turn!.lipWidth! * 0.5 * deg, 9);
+    for (const s of [3, 4, 5]) expect(tw[s]).toBe(0);
+
+    // held still with the lips spread: sensor 2 still reads 1 g, its gravity turned about its X by the twist
+    const p = head.pivot(model);
+    const still = (at: Partial<Record<string, number>>) => {
+      const sig = M.S.signals(M.S.kinematics(track(750, 30, () => at), rig, M.A.VoiceModel.articFromArray), rig, { deg: 0, seed: 1 }, [p.x, p.y, p.z]);
+      const o = (15 * sig.nS + 1) * 3;
+      return [sig.f[o], sig.f[o + 1], sig.f[o + 2]];
+    };
+    const [x0, y0, z0] = still({}), [x1, y1, z1] = still(lips);
+    const c = Math.cos(tw[1]), s = Math.sin(tw[1]);
+    expect(Math.hypot(x1, y1, z1)).toBeCloseTo(1, 5);
+    expect(x1).toBeCloseTo(x0, 5);
+    expect(y1).toBeCloseTo(c * y0 + s * z0, 5);
+    expect(z1).toBeCloseTo(c * z0 - s * y0, 5);
+
+    // lipTilt 0: as before the fit, the jaw's turn alone (sensor 3 takes all of it, sensor 1 none)
+    rig.coupling.lipTilt = 0;
+    rig.pose({ ...R, ...lips, jaw: 1 }, pos, ang, undefined, tw);
+    expect(Math.abs(ang[0])).toBeLessThan(1e-12);
+    expect(ang[2]).toBeCloseTo(M.P.jawAngle(model, 1), 12);
+    for (let s = 0; s < 6; s++) expect(Math.abs(tw[s])).toBeLessThan(1e-12);
+  });
+
   test("the mandible sensor's acceleration is the jaw's rotation's", () => {
     const { rig, head, model } = rigFor();
     const fs = 750, f = 3, A = 0.5, J0 = 0.8;

@@ -23,7 +23,7 @@ Per trial:
     synth-batch --rate), each span or burst first takes the rate whose synthetic span is nearest its
     length. The engine's slower rate lengthens the segments but keeps the movements between them as
     fast, which a linear stretch does not. Then the synthetic sensors' paths (synth-batch's
-    .kin.f32: positions and turns) are re-timed linearly so their span lands on the measured one,
+    .kin.f32: positions, turns and twists) are re-timed linearly so their span lands on the measured one,
     and only then differentiated (a cubic spline's second derivative): a movement made k times
     slower has 1/k^2 the acceleration, and its tilt (gravity's share on each axis) changes as much
     as before, only slower. Stretching the readings themselves would keep the fast movement's
@@ -138,20 +138,23 @@ class Synth:
         return self.index["items"][content]["transcription"]
 
     def paths(self, content: str):
-        """(duration s, position spline [m], turn spline [rad]) of S1-S5, the clock from the item's start"""
+        """(duration s, position spline [m], turn spline [rad], twist spline [rad]) of S1-S5, the
+        clock from the item's start. Older outputs have 4 values per site (no twist): read as 0."""
         if content not in self.cache:
             it = self.index["items"][content]
+            nf = int(self.index["settings"].get("kinFields", 4))
             k = np.fromfile(os.path.join(self.folder, it["kinFile"]), dtype="<f4").astype(float)
-            k = k.reshape(it["kinFrames"], -1, 4)[:, :5]
+            k = k.reshape(it["kinFrames"], -1, nf)[:, :5]
             t = np.arange(len(k)) / it["kinFs"]
+            tw = k[:, :, 4] if nf > 4 else np.zeros_like(k[:, :, 3])
             self.cache[content] = (t[-1], CubicSpline(t, k[:, :, :3].reshape(len(k), -1), axis=0),
-                                   CubicSpline(t, k[:, :, 3], axis=0))
+                                   CubicSpline(t, k[:, :, 3], axis=0), CubicSpline(t, tw, axis=0))
         return self.cache[content]
 
     def readings(self, content: str, tau: np.ndarray, rate: float = 1.0) -> np.ndarray:
         """[len(tau), 5, 3] in g: the sensors at item times tau, the item played `rate` times slower
         (tau advancing 1/rate s per s), so accelerations are the paths' second derivative / rate^2"""
-        T, pos, turn = self.paths(content)
+        T, pos, turn, twist = self.paths(content)
         inside = (tau >= 0) & (tau <= T)
         tc = np.clip(tau, 0, T)
         a = pos(tc, 2).reshape(len(tau), 5, 3) / rate ** 2
@@ -162,7 +165,11 @@ class Synth:
         c, s = np.cos(ang), np.sin(ang)
         # the axes turned by ang about z: f_j = (Rz(ang) e_j) . w = e_j . (Rz(-ang) w)
         wr = np.stack([w[..., 0] * c + w[..., 1] * s, -w[..., 0] * s + w[..., 1] * c, w[..., 2]], axis=-1)
-        return np.einsum("sjc,tsc->tsj", self.axes0, wr) / G
+        f = np.einsum("sjc,tsc->tsj", self.axes0, wr) / G
+        # each twisted first by psi about its own X (Y' = cY + sZ, Z' = cZ - sY)
+        psi = twist(tc)
+        cp, sp = np.cos(psi), np.sin(psi)
+        return np.stack([f[..., 0], cp * f[..., 1] + sp * f[..., 2], cp * f[..., 2] - sp * f[..., 1]], axis=-1)
 
     def natural(self, content: str) -> np.ndarray:
         """the readings at the item's own timing, at fs"""

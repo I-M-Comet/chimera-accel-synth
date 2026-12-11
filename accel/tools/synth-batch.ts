@@ -14,8 +14,8 @@
  * Writes <out>/<slug>.csv per item (time_s, phone, S1_x_g … REF_z_g: gravity in, no noise, no bias,
  * the sensor's own low-pass at 0.45 fs), <out>/<slug>.kin.f32 per item (the sites' paths before
  * they are differentiated, for re-timing: float32 little-endian, frames at 250 Hz × 6 sites × x, y,
- * z in metres (head frame, head still) and the site's turn about the head's lateral axis in
- * radians; low-passed as the readings are) and <out>/index.json (Content → files, transcription,
+ * z in metres (head frame, head still), the site's turn about the head's lateral axis and its
+ * twist about its own rest X axis, in radians; low-passed as the readings are) and <out>/index.json (Content → files, transcription,
  * the planned speech's start and end, the settings). Items already written are kept (--force:
  * redo them).
  */
@@ -137,7 +137,8 @@ index.settings = {
   coupling: rig.coupling,
   labelledPronunciations: dict.changed,
   columns: "time_s, phone, then <site>_<axis>_g for S1…S5 and REF, each axis x, y, z",
-  kinematics: "<slug>.kin.f32: float32 LE, frames × sites (S1…S5, REF) × [x, y, z (m, head frame), turn (rad, about the head's lateral axis z)]; a sensor's axes at a frame are its rest axes turned by the turn about z",
+  kinematics: "<slug>.kin.f32: float32 LE, frames × sites (S1…S5, REF) × [x, y, z (m, head frame), turn (rad, about the head's lateral axis z), twist (rad, about the site's rest X axis)]; a sensor's axes at a frame are its rest axes twisted about their X, then turned about z",
+  kinFields: 5,
   axes: "Z out of the skin, Y along the skin towards the board's connector (the participant's left), X = Y × Z (down along the skin on the face)",
   sites: rig.sites.map((s) => ({ id: s.id, name: s.name, restCm: s.rest, axisX: s.axes[0], axisY: s.axes[1], axisZ: s.axes[2] })),
 };
@@ -163,15 +164,16 @@ for (const text of all) {
   // the paths, for re-timing before differentiating (compare.py)
   const P = S.paths(kin, { deg: 0, seed: 1 }, [pv.x, pv.y, pv.z], o.smooth);
   const nS = kin.nS, nk = Math.ceil(kin.n / KIN_DECIMATE);
-  const kb = new Float32Array(nk * nS * 4);
+  const kb = new Float32Array(nk * nS * 5);
   for (let j = 0; j < nk; j++) {
     const i = j * KIN_DECIMATE;
     for (let s = 0; s < nS; s++) {
-      const o4 = (j * nS + s) * 4, o3 = (i * nS + s) * 3;
-      kb[o4] = P.W[o3];
-      kb[o4 + 1] = P.W[o3 + 1];
-      kb[o4 + 2] = P.W[o3 + 2];
-      kb[o4 + 3] = P.angs[i * nS + s];
+      const o5 = (j * nS + s) * 5, o3 = (i * nS + s) * 3;
+      kb[o5] = P.W[o3];
+      kb[o5 + 1] = P.W[o3 + 1];
+      kb[o5 + 2] = P.W[o3 + 2];
+      kb[o5 + 3] = P.angs[i * nS + s];
+      kb[o5 + 4] = P.twists[i * nS + s];
     }
   }
   const kinFile = file.replace(/\.csv$/, ".kin.f32");
