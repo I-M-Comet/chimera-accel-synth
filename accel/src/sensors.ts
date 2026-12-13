@@ -26,13 +26,18 @@
  *  - 4 is on the bone: the jaw's rotation about the condyle, nothing else;
  *  - 5 is NOT in the engine's anatomy (its skin under the jaw does not follow the tongue or the
  *    hyoid): an assumed coupling, a share of the jaw plus the tongue body's and the hyoid's
- *    movement (`sub*` gains). Treat its signal as a placeholder model.
+ *    movement (`sub*` gains). Treat its signal as a placeholder model;
+ *  - on top of all that, 1–5 tilt with all 12 of the mouth's articulators as the recordings'
+ *    accelerometers say (`ARTIC_TILT`, scaled by `articTilt`): a correction fitted to data, not
+ *    anatomy, for what the rules above leave out.
  */
 import type { HumanArtic, HumanFrame } from "../../src/wasm/types.ts";
 import type { VoiceModel } from "../../src/ui/analysis.ts";
 import type { Vec } from "../../src/ui/render/geom.ts";
 import { type Anatomy3D, REST_ARTIC } from "../../src/ui/render/anatomy3d.ts";
 import { buildProfile, jawAngle } from "../../src/ui/render/profile.ts";
+import { NEUTRAL } from "../../src/wasm/engine.ts";
+import TILT_FIT from "./articTilt.generated.json";
 
 export type V3 = [number, number, number];
 /** standard gravity, m/s² */
@@ -64,9 +69,11 @@ export interface Coupling {
   subHyoid: number;
   /** share of the fitted lip-driven rotation of sensors 1–3 (`LIP_TILT`): 1 as fitted, 0 none */
   lipTilt: number;
+  /** share of the fitted tilt of sensors 1–5 with all 12 articulators (`ARTIC_TILT`): 1 as fitted, 0 none */
+  articTilt: number;
 }
 
-export const DEFAULT_COUPLING: Readonly<Coupling> = { corner: 0.6, subJaw: 0.6, subTongueY: 0.25, subTongueX: 0.15, subHyoid: 0.5, lipTilt: 1 };
+export const DEFAULT_COUPLING: Readonly<Coupling> = { corner: 0.6, subJaw: 0.6, subTongueY: 0.25, subTongueX: 0.15, subHyoid: 0.5, lipTilt: 1, articTilt: 1 };
 
 /** a rotation as a sum of terms: `jaw` a share of the jaw's rotation φ, the lips' in degrees per unit from rest */
 export interface TiltGains {
@@ -95,6 +102,32 @@ export const LIP_TILT: Readonly<Record<"S1" | "S2" | "S3", { turn?: TiltGains; t
   S2: { twist: { jaw: 0.45, lipProt: 2.0, lipWidth: 14.6 } },
   S3: { turn: { jaw: 0.37, lipAp: 2.8, lipWidth: 3.8 }, twist: { lipAp: 1.4, lipProt: 5.7, lipWidth: 6.0 } },
 };
+
+/** the articulators `ARTIC_TILT` reads: the jaw, the lips and the tongue, and the larynx */
+export const TILT_ARTICS = ["jaw", "lipAp", "lipProt", "lipWidth", "labiodental", "tbX", "tbY", "ttX", "ttY", "ttCurl", "root", "larynx"] as const;
+export type TiltArtic = (typeof TILT_ARTICS)[number];
+
+/** a board's fitted tilt: degrees per unit change of each articulator from the engine's NEUTRAL */
+export interface ArticTilt {
+  /** about the head's forward axis x (a roll: the board tips towards the face's side or its middle) */
+  x: Readonly<Record<TiltArtic, number>>;
+  /** about the head's lateral axis z (added to the site's turn) */
+  z: Readonly<Record<TiltArtic, number>>;
+}
+
+/**
+ * How each board tilts with all 12 of the mouth's articulators, beyond what the rest of this model
+ * gives it (the outlines it rides, the jaw's turns, `LIP_TILT`): a correction learned from data,
+ * standing in for what the engine's articulators leave out (the jaw's slide forward, the skin's
+ * own pull). Shared by the five participants of data/hybrid_accel_5ch_emg_6ch, fitted to their
+ * accelerometers' 0.3–2 Hz band (the boards' tilt; 2 500 word trials, sessions 1–5) by
+ * accel/tools/gyrofit/fit_tilt12.py, which writes articTilt.generated.json (regenerate, never
+ * edit). Rotation about the head's vertical axis does not move a still board's gravity reading and
+ * is not fitted. R² of the measured tilt on 100 words left out of the fit, the model before → with
+ * it: S1 31.8 → 41.6 %, S2 −3.5 → 12.5 %, S3 2.1 → 16.8 %, S4 −35.0 → 16.3 %, S5 11.6 → 23.7 %;
+ * fitted without the participant scored too: 38.7, 3.5, 7.7, 8.2, 19.5 %. accel/docs/accel.md §14.8.
+ */
+export const ARTIC_TILT: Readonly<Record<"S1" | "S2" | "S3" | "S4" | "S5", ArticTilt>> = TILT_FIT.sensors;
 
 /** the upper lip's outline point sensor 1 rides on (index into HumanFrame.upperLip: 6 is the lips' edge, 11 under the nose) */
 const UL_U = 9;
@@ -310,17 +343,33 @@ export class SensorRig {
   /**
    * Where the sites are for an articulation: positions (body cm, head frame; `pos` holds 3 per
    * site), each site's turn about the head's lateral axis (radians: the jaw's share, the lips' for
-   * sensors 1 and 3) and, in `twist` if given, its twist about its own rest X axis (radians).
+   * sensors 1 and 3, the fitted tilt's), in `twist` if given its twist about its own rest X axis
+   * and in `roll` if given its turn about the head's forward axis x (radians; the fitted tilt's).
    */
-  pose(a: HumanArtic, pos: Float64Array | Float32Array, ang: Float64Array | Float32Array, f: HumanFrame = this.model.frame(a), twist?: Float64Array | Float32Array): void {
+  pose(
+    a: HumanArtic,
+    pos: Float64Array | Float32Array,
+    ang: Float64Array | Float32Array,
+    f: HumanFrame = this.model.frame(a),
+    twist?: Float64Array | Float32Array,
+    roll?: Float64Array | Float32Array,
+  ): void {
     const S = this.sites, C = this.condyle, k = this.k, cp = this.coupling;
     const phi = jawAngle(this.model, a.jaw);
+    // the fitted tilt with all 12 articulators (ARTIC_TILT), radians
+    const fitted = (g: ArticTilt["x"]) => {
+      let v = 0;
+      for (const n of TILT_ARTICS) v += g[n] * (a[n] - NEUTRAL[n]);
+      return (cp.articTilt * v * Math.PI) / 180;
+    };
     const put = (i: number, x: number, y: number, z: number, an: number, tw = 0) => {
+      const t = ARTIC_TILT[S[i].id as keyof typeof ARTIC_TILT];
       pos[3 * i] = x;
       pos[3 * i + 1] = y;
       pos[3 * i + 2] = z;
-      ang[i] = an;
+      ang[i] = an + (t ? fitted(t.z) : 0);
       if (twist) twist[i] = tw;
+      if (roll) roll[i] = t ? fitted(t.x) : 0;
     };
     // the lips' own turns and twists (LIP_TILT)
     const dAp = a.lipAp - REST_ARTIC.lipAp, dPr = a.lipProt - REST_ARTIC.lipProt, dWi = a.lipWidth - REST_ARTIC.lipWidth;
@@ -379,21 +428,24 @@ export interface Kinematics {
   ang: Float32Array;
   /** n × S: each site's twist about its own rest X axis (radians) */
   twist: Float32Array;
+  /** n × S: each site's turn about the head's forward axis x (radians) */
+  roll: Float32Array;
 }
 
 /** Each site's path over a track (the head held still: see `HeadSway` for its own movement). */
 export function kinematics(track: ArticTrack, rig: SensorRig, articFrom: (arr: ArrayLike<number>) => HumanArtic): Kinematics {
   const nS = rig.sites.length;
-  const pos = new Float32Array(track.n * nS * 3), ang = new Float32Array(track.n * nS), twist = new Float32Array(track.n * nS);
-  const p = new Float64Array(nS * 3), an = new Float64Array(nS), tw = new Float64Array(nS);
+  const pos = new Float32Array(track.n * nS * 3), ang = new Float32Array(track.n * nS), twist = new Float32Array(track.n * nS), roll = new Float32Array(track.n * nS);
+  const p = new Float64Array(nS * 3), an = new Float64Array(nS), tw = new Float64Array(nS), ro = new Float64Array(nS);
   for (let i = 0; i < track.n; i++) {
     const a = articFrom(track.artic.subarray(i * track.nArtic, (i + 1) * track.nArtic));
-    rig.pose(a, p, an, undefined, tw);
+    rig.pose(a, p, an, undefined, tw, ro);
     pos.set(p, i * nS * 3);
     ang.set(an, i * nS);
     twist.set(tw, i * nS);
+    roll.set(ro, i * nS);
   }
-  return { fs: track.fs, n: track.n, nS, times: track.times, pos, ang, twist };
+  return { fs: track.fs, n: track.n, nS, times: track.times, pos, ang, twist, roll };
 }
 
 /** Slow random head movement (rotations about the neck): amplitude per axis (degrees) and a seed. */
@@ -480,7 +532,7 @@ function filtfilt(x: Float64Array, o: number, stride: number, n: number, k: [num
 /**
  * The accelerometers' readings at the track's rate: each site's acceleration (the second
  * difference of its path in the world, with the head's sway about `pivot`), with gravity, on the
- * sensor's own axes (turned by the jaw's share and the head).
+ * sensor's own axes (twisted, turned and rolled as `pose` says, then turned with the head).
  *
  * `smooth` (Hz, 0: off) low-passes the paths (zero phase) before they are differentiated. The
  * engine's articulators are tuned for the sound: a gesture's target arrives almost at once, so
@@ -490,7 +542,7 @@ function filtfilt(x: Float64Array, o: number, stride: number, n: number, k: [num
 export function signals(kin: Kinematics, rig: SensorRig, sway: HeadSway, pivot: V3, smooth = 0): Signals {
   const { n, nS } = kin;
   const dt = 1 / kin.fs;
-  const { W, angs, twists, H } = paths(kin, sway, pivot, smooth);
+  const { W, angs, twists, rolls, H } = paths(kin, sway, pivot, smooth);
   const f = new Float32Array(n * nS * 3), lin = new Float32Array(n * nS * 3);
   for (let i = 0; i < n; i++) {
     const i0 = Math.max(1, Math.min(n - 2, i));
@@ -503,11 +555,13 @@ export function signals(kin: Kinematics, rig: SensorRig, sway: HeadSway, pivot: 
           a[c] = (q(i0 + 1) - 2 * q(i0) + q(i0 - 1)) / (dt * dt);
         }
       }
-      // the sensor's axes now: its twist about its rest X, its turn about z, then the head's sway
+      // the sensor's axes now: its twist about its rest X, its turn about z, its roll about x, then the head's sway
       const an = angs[i * nS + s], cs = Math.cos(an), sn = Math.sin(an);
+      const ro = rolls[i * nS + s], cr = Math.cos(ro), sr = Math.sin(ro);
       const R = H[i];
       const axes = twisted(rig.sites[s].axes, twists[i * nS + s]).map((v) => {
-        const r: V3 = [v[0] * cs - v[1] * sn, v[0] * sn + v[1] * cs, v[2]];
+        const t: V3 = [v[0] * cs - v[1] * sn, v[0] * sn + v[1] * cs, v[2]];
+        const r: V3 = [t[0], t[1] * cr - t[2] * sr, t[1] * sr + t[2] * cr];
         return [R[0] * r[0] + R[1] * r[1] + R[2] * r[2], R[3] * r[0] + R[4] * r[1] + R[5] * r[2], R[6] * r[0] + R[7] * r[1] + R[8] * r[2]] as V3;
       });
       const sf: V3 = [a[0], a[1] + G, a[2]];
@@ -522,11 +576,16 @@ export function signals(kin: Kinematics, rig: SensorRig, sway: HeadSway, pivot: 
 
 /**
  * The sites' paths as `signals` differentiates them: positions in metres in the world (the head's
- * sway about `pivot` applied; n × S × 3), each site's turn and twist (n × S each) and the head's
- * rotation per frame; positions, turns and twists low-passed (zero phase) at `smooth` Hz (0: as
+ * sway about `pivot` applied; n × S × 3), each site's turn, twist and roll (n × S each) and the
+ * head's rotation per frame; positions and angles low-passed (zero phase) at `smooth` Hz (0: as
  * they are).
  */
-export function paths(kin: Kinematics, sway: HeadSway, pivot: V3, smooth = 0): { W: Float64Array; angs: Float64Array; twists: Float64Array; H: number[][] } {
+export function paths(
+  kin: Kinematics,
+  sway: HeadSway,
+  pivot: V3,
+  smooth = 0,
+): { W: Float64Array; angs: Float64Array; twists: Float64Array; rolls: Float64Array; H: number[][] } {
   const { n, nS } = kin;
   // world positions in metres
   const W = new Float64Array(n * nS * 3);
@@ -542,15 +601,17 @@ export function paths(kin: Kinematics, sway: HeadSway, pivot: V3, smooth = 0): {
   }
   const angs = Float64Array.from(kin.ang);
   const twists = Float64Array.from(kin.twist);
+  const rolls = Float64Array.from(kin.roll);
   if (smooth > 0 && n > 8) {
     const k = lowpass(Math.min(smooth, 0.45 * kin.fs), kin.fs);
     for (let c = 0; c < nS * 3; c++) filtfilt(W, c, nS * 3, n, k);
     for (let s = 0; s < nS; s++) {
       filtfilt(angs, s, nS, n, k);
       filtfilt(twists, s, nS, n, k);
+      filtfilt(rolls, s, nS, n, k);
     }
   }
-  return { W, angs, twists, H };
+  return { W, angs, twists, rolls, H };
 }
 
 // ------------------------------------------------------------------ the sensor itself

@@ -164,7 +164,7 @@ const sway = () => ({ deg: num("sway"), seed: num("seed") });
 const spec = () => ({ fs: num("fs"), cutoff: num("cutoff"), noise: num("noise"), bias: num("bias"), gravity: checked("gravity"), seed: num("seed") });
 
 function readCoupling(): void {
-  for (const k of ["corner", "subJaw", "subTongueY", "subTongueX", "subHyoid", "lipTilt"] as const) rig.coupling[k] = num(k);
+  for (const k of ["corner", "subJaw", "subTongueY", "subTongueX", "subHyoid", "lipTilt", "articTilt"] as const) rig.coupling[k] = num(k);
 }
 
 // ------------------------------------------------------------------ the pipeline
@@ -325,7 +325,7 @@ function fit(): void {
 new ResizeObserver(fit).observe(viewEl);
 
 const tmp = new THREE.Vector3();
-const basis = new THREE.Matrix4(), turn = new THREE.Matrix4(), twist = new THREE.Matrix4();
+const basis = new THREE.Matrix4(), turn = new THREE.Matrix4(), twist = new THREE.Matrix4(), roll = new THREE.Matrix4();
 let last = performance.now();
 let readoutTick = 0;
 function frame(now: number): void {
@@ -356,8 +356,8 @@ function frame(now: number): void {
   swayGroup.matrixWorldNeedsUpdate = true;
   // the sensors
   const nS = rig.sites.length;
-  const pos = new Float64Array(nS * 3), ang = new Float64Array(nS), tw = new Float64Array(nS);
-  rig.pose(a, pos, ang, f, tw);
+  const pos = new Float64Array(nS * 3), ang = new Float64Array(nS), tw = new Float64Array(nS), ro = new Float64Array(nS);
+  rig.pose(a, pos, ang, f, tw, ro);
   rig.sites.forEach((s, i) => {
     const m = meshes[i];
     if (!m) return;
@@ -365,7 +365,8 @@ function frame(now: number): void {
     basis.makeBasis(new THREE.Vector3(...ax), new THREE.Vector3(...ay), new THREE.Vector3(...az));
     turn.makeRotationZ(ang[i]);
     twist.makeRotationAxis(new THREE.Vector3(...ax).normalize(), tw[i]);
-    m.group.matrix.copy(turn).multiply(twist).multiply(basis).setPosition(pos[3 * i], pos[3 * i + 1], pos[3 * i + 2]);
+    roll.makeRotationX(ro[i]);
+    m.group.matrix.copy(roll).multiply(turn).multiply(twist).multiply(basis).setPosition(pos[3 * i], pos[3 * i + 1], pos[3 * i + 2]);
     m.group.matrixWorldNeedsUpdate = true;
     m.trail.visible = checked("trails") && !!kin;
   });
@@ -415,7 +416,7 @@ $("sound").addEventListener("change", () => playing && startAudio());
 for (const id of ["fs", "cutoff", "noise", "bias", "gravity", "demean", "shared"]) $(id).addEventListener("change", resample);
 $("seed").addEventListener("change", recompute);
 for (const id of ["smooth", "sway"]) $(id).addEventListener("change", recompute);
-for (const id of ["corner", "subJaw", "subTongueY", "subTongueX", "subHyoid", "lipTilt"])
+for (const id of ["corner", "subJaw", "subTongueY", "subTongueX", "subHyoid", "lipTilt", "articTilt"])
   $(id).addEventListener("change", () => {
     readCoupling();
     if (rendered) kin = S.kinematics(rendered, rig, A.VoiceModel.articFromArray);

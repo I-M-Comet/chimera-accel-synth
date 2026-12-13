@@ -4,7 +4,10 @@
  * files); each distinct Content is said once, through the same pipeline as the /accel/ page.
  *
  *   bun accel/tools/synth-batch.ts --list <csv> [--list <csv> …] --out <dir>
- *       [--body male|female|child] [--fs 111] [--rate 1] [--smooth 12] [--force]
+ *       [--body male|female|child] [--fs 111] [--rate 1] [--smooth 12] [--artic-tilt 1] [--force]
+ *
+ * --artic-tilt scales the boards' fitted tilt with the 12 articulators (sensors.ts ARTIC_TILT,
+ * `coupling.articTilt`; 0: the model without it). index.json's settings.coupling records it.
  *
  * A list's `English` column, where it has ARPAbet phones ("ae n d"), says how a word was said: the
  * dictionary's entry for the word is replaced by those phones (its stress pattern kept where the
@@ -14,8 +17,9 @@
  * Writes <out>/<slug>.csv per item (time_s, phone, S1_x_g … REF_z_g: gravity in, no noise, no bias,
  * the sensor's own low-pass at 0.45 fs), <out>/<slug>.kin.f32 per item (the sites' paths before
  * they are differentiated, for re-timing: float32 little-endian, frames at 250 Hz × 6 sites × x, y,
- * z in metres (head frame, head still), the site's turn about the head's lateral axis and its
- * twist about its own rest X axis, in radians; low-passed as the readings are) and <out>/index.json (Content → files, transcription,
+ * z in metres (head frame, head still), the site's turn about the head's lateral axis, its twist
+ * about its own rest X axis and its roll about the head's forward axis, in radians; low-passed as
+ * the readings are) and <out>/index.json (Content → files, transcription,
  * the planned speech's start and end, the settings). Items already written are kept (--force:
  * redo them).
  */
@@ -27,9 +31,9 @@ import { initChimera } from "../../src/wasm/chimera.ts";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
 
-function args(): { lists: string[]; out: string; body: string; fs: number; rate: number; smooth: number; force: boolean } {
+function args(): { lists: string[]; out: string; body: string; fs: number; rate: number; smooth: number; articTilt: number; force: boolean } {
   const a = process.argv.slice(2);
-  const o = { lists: [] as string[], out: "", body: "male", fs: 111, rate: 1, smooth: 12, force: false };
+  const o = { lists: [] as string[], out: "", body: "male", fs: 111, rate: 1, smooth: 12, articTilt: 1, force: false };
   for (let i = 0; i < a.length; i++) {
     const v = a[i + 1];
     switch (a[i]) {
@@ -39,11 +43,12 @@ function args(): { lists: string[]; out: string; body: string; fs: number; rate:
       case "--fs": o.fs = Number(v); i++; break;
       case "--rate": o.rate = Number(v); i++; break;
       case "--smooth": o.smooth = Number(v); i++; break;
+      case "--artic-tilt": o.articTilt = Number(v); i++; break;
       case "--force": o.force = true; break;
       default: throw new Error(`unknown argument ${a[i]}`);
     }
   }
-  if (!o.lists.length || !o.out) throw new Error("usage: --list <csv> [--list …] --out <dir> [--body male] [--fs 111] [--rate 1] [--smooth 12] [--force]");
+  if (!o.lists.length || !o.out) throw new Error("usage: --list <csv> [--list …] --out <dir> [--body male] [--fs 111] [--rate 1] [--smooth 12] [--artic-tilt 1] [--force]");
   return o;
 }
 
@@ -118,6 +123,7 @@ if (dict.changed.length) console.log(`${dict.changed.length} words said as label
 const model = new A.VoiceModel(body, Y.ENGINE_FS);
 const head = new H.Anatomy3D();
 const rig = new S.SensorRig(model, head);
+rig.coupling.articTilt = o.articTilt;
 const pv = head.pivot(model);
 const spec = { ...S.DEFAULT_SPEC, fs: o.fs, cutoff: 0.45 * o.fs, noise: 0, bias: 0, gravity: true };
 
@@ -137,8 +143,8 @@ index.settings = {
   coupling: rig.coupling,
   labelledPronunciations: dict.changed,
   columns: "time_s, phone, then <site>_<axis>_g for S1…S5 and REF, each axis x, y, z",
-  kinematics: "<slug>.kin.f32: float32 LE, frames × sites (S1…S5, REF) × [x, y, z (m, head frame), turn (rad, about the head's lateral axis z), twist (rad, about the site's rest X axis)]; a sensor's axes at a frame are its rest axes twisted about their X, then turned about z",
-  kinFields: 5,
+  kinematics: "<slug>.kin.f32: float32 LE, frames × sites (S1…S5, REF) × [x, y, z (m, head frame), turn (rad, about the head's lateral axis z), twist (rad, about the site's rest X axis), roll (rad, about the head's forward axis x)]; a sensor's axes at a frame are its rest axes twisted about their X, then turned about z, then rolled about x",
+  kinFields: 6,
   axes: "Z out of the skin, Y along the skin towards the board's connector (the participant's left), X = Y × Z (down along the skin on the face)",
   sites: rig.sites.map((s) => ({ id: s.id, name: s.name, restCm: s.rest, axisX: s.axes[0], axisY: s.axes[1], axisZ: s.axes[2] })),
 };
@@ -164,16 +170,17 @@ for (const text of all) {
   // the paths, for re-timing before differentiating (compare.py)
   const P = S.paths(kin, { deg: 0, seed: 1 }, [pv.x, pv.y, pv.z], o.smooth);
   const nS = kin.nS, nk = Math.ceil(kin.n / KIN_DECIMATE);
-  const kb = new Float32Array(nk * nS * 5);
+  const kb = new Float32Array(nk * nS * 6);
   for (let j = 0; j < nk; j++) {
     const i = j * KIN_DECIMATE;
     for (let s = 0; s < nS; s++) {
-      const o5 = (j * nS + s) * 5, o3 = (i * nS + s) * 3;
-      kb[o5] = P.W[o3];
-      kb[o5 + 1] = P.W[o3 + 1];
-      kb[o5 + 2] = P.W[o3 + 2];
-      kb[o5 + 3] = P.angs[i * nS + s];
-      kb[o5 + 4] = P.twists[i * nS + s];
+      const o6 = (j * nS + s) * 6, o3 = (i * nS + s) * 3;
+      kb[o6] = P.W[o3];
+      kb[o6 + 1] = P.W[o3 + 1];
+      kb[o6 + 2] = P.W[o3 + 2];
+      kb[o6 + 3] = P.angs[i * nS + s];
+      kb[o6 + 4] = P.twists[i * nS + s];
+      kb[o6 + 5] = P.rolls[i * nS + s];
     }
   }
   const kinFile = file.replace(/\.csv$/, ".kin.f32");

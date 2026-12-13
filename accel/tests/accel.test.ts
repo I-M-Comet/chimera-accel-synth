@@ -127,6 +127,7 @@ describe("readings", () => {
 
   test("the lips turn and twist sensors 1–3 as LIP_TILT says, and lipTilt 0 leaves the jaw's turn alone", () => {
     const { rig, head, model } = rigFor();
+    rig.coupling.articTilt = 0; // LIP_TILT alone (ARTIC_TILT: the next test)
     const R = M.H.REST_ARTIC, L = M.S.LIP_TILT, deg = Math.PI / 180;
     const pos = new Float64Array(18), ang = new Float64Array(6), tw = new Float64Array(6);
     const lips = { lipWidth: R.lipWidth + 0.5, lipProt: R.lipProt + 0.4 };
@@ -156,6 +157,43 @@ describe("readings", () => {
     expect(Math.abs(ang[0])).toBeLessThan(1e-12);
     expect(ang[2]).toBeCloseTo(M.P.jawAngle(model, 1), 12);
     for (let s = 0; s < 6; s++) expect(Math.abs(tw[s])).toBeLessThan(1e-12);
+  });
+
+  test("ARTIC_TILT rolls and turns sensors 1–5 with the 12 articulators from NEUTRAL, and articTilt 0 takes it away", () => {
+    const { rig, head, model } = rigFor();
+    const N = M.E.NEUTRAL, T = M.S.ARTIC_TILT, deg = Math.PI / 180;
+    const pos = new Float64Array(18), ang = new Float64Array(6), tw = new Float64Array(6), ro = new Float64Array(6);
+    const ang0 = new Float64Array(6), tw0 = new Float64Array(6), ro0 = new Float64Array(6);
+    // at NEUTRAL the fitted tilt is nothing
+    rig.pose({ ...N }, pos, ang, undefined, tw, ro);
+    for (let s = 0; s < 6; s++) expect(Math.abs(ro[s])).toBeLessThan(1e-12);
+    // the tongue moved (nothing else in the model turns with it): the turn and roll are the table's
+    const moved = { ...N, tbX: N.tbX + 0.5, root: N.root + 0.3 };
+    rig.pose(moved, pos, ang, undefined, tw, ro);
+    rig.coupling.articTilt = 0;
+    rig.pose(moved, pos, ang0, undefined, tw0, ro0);
+    rig.sites.forEach((site, s) => {
+      const t = T[site.id as keyof typeof T];
+      expect(ang[s] - ang0[s]).toBeCloseTo(t ? (t.z.tbX * 0.5 + t.z.root * 0.3) * deg : 0, 12);
+      expect(ro[s]).toBeCloseTo(t ? (t.x.tbX * 0.5 + t.x.root * 0.3) * deg : 0, 12);
+      expect(Math.abs(ro0[s])).toBe(0);
+      expect(tw[s]).toBe(tw0[s]);
+    });
+
+    // held still there: each reading is gravity on the board's axes turned about z, then rolled about x
+    rig.coupling.articTilt = 1;
+    const p = head.pivot(model);
+    const sig = M.S.signals(M.S.kinematics(track(750, 30, () => moved), rig, M.A.VoiceModel.articFromArray), rig, { deg: 0, seed: 1 }, [p.x, p.y, p.z]);
+    for (const s of [0, 3, 4]) {
+      const [X, Y, Z] = M.S.twisted(rig.sites[s].axes, tw[s]);
+      const c = Math.cos(ang[s]), n = Math.sin(ang[s]), cr = Math.cos(ro[s]), sr = Math.sin(ro[s]);
+      // the y component of Rx(roll)·Rz(turn)·v
+      const up = (v: number[]) => cr * (v[0] * n + v[1] * c) - sr * v[2];
+      const o = (15 * sig.nS + s) * 3;
+      expect(sig.f[o]).toBeCloseTo(up(X), 6);
+      expect(sig.f[o + 1]).toBeCloseTo(up(Y), 6);
+      expect(sig.f[o + 2]).toBeCloseTo(up(Z), 6);
+    }
   });
 
   test("the mandible sensor's acceleration is the jaw's rotation's", () => {

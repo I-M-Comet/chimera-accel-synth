@@ -23,7 +23,7 @@ Per trial:
     synth-batch --rate), each span or burst first takes the rate whose synthetic span is nearest its
     length. The engine's slower rate lengthens the segments but keeps the movements between them as
     fast, which a linear stretch does not. Then the synthetic sensors' paths (synth-batch's
-    .kin.f32: positions, turns and twists) are re-timed linearly so their span lands on the measured one,
+    .kin.f32: positions, turns, twists and rolls) are re-timed linearly so their span lands on the measured one,
     and only then differentiated (a cubic spline's second derivative): a movement made k times
     slower has 1/k^2 the acceleration, and its tilt (gravity's share on each axis) changes as much
     as before, only slower. Stretching the readings themselves would keep the fast movement's
@@ -128,7 +128,7 @@ class Synth:
         # [5 sensors, 3 axes (X, Y, Z), 3 head-frame components]
         self.axes0 = np.array([[sites[sid]["axisX"], sites[sid]["axisY"], sites[sid]["axisZ"]] for sid in SENSORS], float)
         self.rate = float(self.index["settings"].get("rate", 1.0))
-        self.folder, self.fs, self.cache = folder, fs, {}
+        self.folder, self.fs, self.cache, self.rolls = folder, fs, {}, {}
 
     def __contains__(self, content: str) -> bool:
         it = self.index["items"].get(content)
@@ -139,7 +139,8 @@ class Synth:
 
     def paths(self, content: str):
         """(duration s, position spline [m], turn spline [rad], twist spline [rad]) of S1-S5, the
-        clock from the item's start. Older outputs have 4 values per site (no twist): read as 0."""
+        clock from the item's start. Older outputs have 4 values per site (no twist): read as 0.
+        The roll (about the head's forward axis; 6 values per site) is `roll(content)`."""
         if content not in self.cache:
             it = self.index["items"][content]
             nf = int(self.index["settings"].get("kinFields", 4))
@@ -147,9 +148,16 @@ class Synth:
             k = k.reshape(it["kinFrames"], -1, nf)[:, :5]
             t = np.arange(len(k)) / it["kinFs"]
             tw = k[:, :, 4] if nf > 4 else np.zeros_like(k[:, :, 3])
+            ro = k[:, :, 5] if nf > 5 else np.zeros_like(k[:, :, 3])
             self.cache[content] = (t[-1], CubicSpline(t, k[:, :, :3].reshape(len(k), -1), axis=0),
                                    CubicSpline(t, k[:, :, 3], axis=0), CubicSpline(t, tw, axis=0))
+            self.rolls[content] = CubicSpline(t, ro, axis=0)
         return self.cache[content]
+
+    def roll(self, content: str):
+        """roll spline [rad]: S1-S5's turn about the head's forward axis x (0 in older outputs)"""
+        self.paths(content)
+        return self.rolls[content]
 
     def readings(self, content: str, tau: np.ndarray, rate: float = 1.0) -> np.ndarray:
         """[len(tau), 5, 3] in g: the sensors at item times tau, the item played `rate` times slower
@@ -159,11 +167,13 @@ class Synth:
         tc = np.clip(tau, 0, T)
         a = pos(tc, 2).reshape(len(tau), 5, 3) / rate ** 2
         a[~inside] = 0.0
-        ang = turn(tc)
+        ang, ro = turn(tc), self.roll(content)(tc)
         w = a.copy()
         w[..., 1] += G
+        # the axes turned by ang about z, then by ro about x: f_j = (Rx(ro) Rz(ang) e_j) . w = e_j . (Rz(-ang) Rx(-ro) w)
+        c, s = np.cos(ro), np.sin(ro)
+        w = np.stack([w[..., 0], w[..., 1] * c + w[..., 2] * s, -w[..., 1] * s + w[..., 2] * c], axis=-1)
         c, s = np.cos(ang), np.sin(ang)
-        # the axes turned by ang about z: f_j = (Rz(ang) e_j) . w = e_j . (Rz(-ang) w)
         wr = np.stack([w[..., 0] * c + w[..., 1] * s, -w[..., 0] * s + w[..., 1] * c, w[..., 2]], axis=-1)
         f = np.einsum("sjc,tsc->tsj", self.axes0, wr) / G
         # each twisted first by psi about its own X (Y' = cY + sZ, Z' = cZ - sY)

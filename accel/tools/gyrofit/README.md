@@ -1,0 +1,118 @@
+# gyrofit: 실측 자이로·가속도로 센서 모델 맞추기
+
+녹음의 자이로(채널 4, 5: X, Y; Z는 저장 안 됨)와 가속도계로 `src/sensors.ts`의 값을 맞추는 스크립트들입니다.
+`LIP_TILT`(입술에 따른 회전·비틀림, `docs/accel.md` 13장)와, 사람 × 센서별 보드 방향·입술 계수(14장)가 여기서
+나왔습니다.
+
+**2026-12-11부터 가속도만 씁니다**(`docs/accel.md` 14.6). 자이로 Z가 저장되지 않았기 때문입니다. 자이로로 맞추거나
+평가하는 스크립트(`fit_*.py`, `gyro_axes.py`, `orient_joint.py`, `gains.py`)는 13–14장의 기록을 재현하는 용도로만
+남깁니다. α는 `orient.py`(가속도만)의 값을 씁니다.
+
+경로는 `paths.py` 한 곳에서 정합니다. 기본값은 저장소 옆의 `../data/hybrid_accel_5ch_emg_6ch`와 `../results`이고,
+환경 변수 `ACCEL_DATA`, `ACCEL_RESULTS`로 바꿀 수 있습니다. 캐시와 출력은 모두 `<results>/gyrofit/`에 씁니다.
+
+## 순서
+
+앞 단계의 출력을 뒤 단계가 읽습니다. 저장소 루트에서 실행합니다.
+
+**1. 캐시 만들기**
+
+| 스크립트 | 하는 일 | 쓰는 것 |
+|---|---|---|
+| `meas.py` | 단어 시행마다 가속도·자이로, 말한 구간, 자이로 포화 여부 | `meas.npz` |
+| `artic-dump.ts` | 엔진의 17개 조음값을 단어마다 250 Hz로(합성 `.kin.f32`와 같은 시계) | `artic/` |
+| `geom.ts` | 조음값에서 입술 윤곽 기하(접선, 현, 입꼬리 변위) | `artic/*.geom.f32` |
+| `prep.py` | 실측 자이로 각도와, 실측 시계로 옮긴 회귀변수·투영(`compare/trials.csv`의 시간 맞춤) | `prep.npz` |
+
+```powershell
+python accel/tools/gyrofit/meas.py
+```
+
+```powershell
+bun accel/tools/gyrofit/artic-dump.ts --list ../data/hybrid_accel_5ch_emg_6ch/word/Word_List_session_1.csv --out ../results/gyrofit/artic
+```
+
+```powershell
+bun accel/tools/gyrofit/geom.ts ../results/gyrofit/artic
+```
+
+```powershell
+python accel/tools/gyrofit/prep.py
+```
+
+**2. `LIP_TILT` 맞추기 (13장)**
+
+`windows.py`가 `prep.npz`를 대역 통과(환경 변수 `LO`, `HI`, Hz)하고 구간 ± 0.4 s로 잘라 둡니다. 아래 스크립트들이
+이것을 가져다 씁니다.
+
+| 스크립트 | 하는 일 |
+|---|---|
+| `fit_candidates.py` | 후보 회귀변수(턱 각도, 윤곽 접선·현, 조음값) 비교, 피험자 하나 빼기(LOSO) R² |
+| `fit_axes.py` | 자이로 축마다 조음값 회귀(투영 없이) |
+| `fit_terms.py` | 회전(머리 z)과 비틀림(보드 X)을 함께 |
+| `fit_lip_tilt.py` | 남긴 항만으로 다시 맞춘 최종 계수 = `LIP_TILT` (`LO=0.3 HI=2`) |
+
+**3. 합성과 비교 (13.5–13.6)**
+
+| 스크립트 | 하는 일 |
+|---|---|
+| `lip_scale.py M OUT [compare 옵션]` | `lipTilt` = M인 비교(두 합성 결과에서 선형으로 만듦) |
+| `lip_before_after.py TRIALS.csv [BASE.csv]` | 기준(`compare/trials.csv` 또는 BASE)과 새 실행의 r, r − null, RMS 비 |
+| `lip_scale_table.py` | M = 0–3 표 |
+| `lip_figure.py OUT.png SUBJ:SESSION:NUMBER …` | 전후 그림 |
+| `s3_twist_off.py none\|s3twist0` | S3 비틀림을 끈 진단 |
+
+**4. 사람 × 센서 (14장)**
+
+| 스크립트 | 하는 일 | 쓰는 것 |
+|---|---|---|
+| `rest_gravity.py` | 보드마다 정지 중력의 세션 간 변화(머리 자세, 턱 위치, 보드 이동 구분) | `rest_gravity.csv`, `rest_gravity_by_session.png` |
+| `gyro_axes.py` | 자이로 채널 4, 5가 가속도계의 어느 축인지(부호 포함) | |
+| `channels.py` | 채널 3–5가 각도인지 각속도인지 다른 것인지(가속도와 대조) | `channels.csv` |
+| `channels_t.py` | 채널 3을 MPU-9250 온도로(°C), 읽기 오류 표본 | |
+| `prep_orient.py` | 현재 모델(`synth/male_lip`, `compare_lip/trials.csv`)의 시행별 합: 어떤 α든 바로 점수 매길 수 있게 | `prep_orient.npz` |
+| `orient_core.py` | α 격자, α만큼 돌린 가속도·자이로 r (아래 셋이 가져다 씀) | |
+| `orient.py` | 가속도만으로 α(중력 둘레 회전), 세션 1–5로 맞추고 6–7로 평가 | `orient.csv` |
+| `orient_joint.py` | 가속도만, 자이로만, 둘 다로 맞춘 α 비교 | `orient_joint.csv` |
+| `orient_shared.py` | 센서마다 모두 같은 α 대 사람마다 다른 α | `orient_shared.csv` |
+| `gains.py` | 입술 계수: 지금 값, 공용, 사람별, 공용 쪽으로 당긴 사람별(릿지), 자이로 R² (세션 6–7) | `gains.csv`, `gains_r2.csv`, `gains_train.json` |
+| `lip_parts.py` | `LIP_TILT` 항마다의 회전·비틀림 몫(엔진 다시 안 돌림). 직접 실행하면 엔진의 `male_lip − male`과 대조 | |
+| `prep_person.py` | `prep_orient.py`의 가속도 합을 사람별·공용 입술 계수로 다시 | `prep_person.npz` |
+| `score_person.py` | 세션 6–7 가속도: 지금, +α, +α·공용, +α·사람별, 사람별 | `score_person.csv` |
+
+```powershell
+python accel/tools/gyrofit/prep_orient.py
+```
+
+```powershell
+python accel/tools/gyrofit/orient_joint.py
+```
+
+```powershell
+python accel/tools/gyrofit/gains.py
+```
+
+**5. 센서마다 보이는 조음값 (14.7, 가속도만)**
+
+| 스크립트 | 하는 일 | 쓰는 것 |
+|---|---|---|
+| `prep_artic.py` | 단어 시행마다 가속도(한 표본짜리 튐 제거)와 엔진의 17개 조음값을 실측 시계로 | `prep_artic.npz` |
+| `artic_accel.py` | 센서마다 세 축의 기울기 대역(`LO`, `HI`, 기본 0.3–2 Hz)을 조음값으로 회귀: 제안, 지금 모델, 고른 입력, 12개 모두, 모두 같은 계수, 하나씩 더하고 빼기. 세션 1–5로 맞추고 6–7로 평가(`TEST=6`: 새 단어만, `TEST=7`: 본 단어만) | `artic_accel_<대역>.csv`, `artic_accel_terms_<대역>.csv` |
+
+```powershell
+python accel/tools/gyrofit/prep_artic.py
+```
+
+```powershell
+python accel/tools/gyrofit/artic_accel.py
+```
+
+**6. 12개 조음값 기울기를 모델에 (14.8, 가속도만)**
+
+| 스크립트 | 하는 일 | 쓰는 것 |
+|---|---|---|
+| `fit_tilt12.py` | 지금 모델(`synth/male_lip`) 위에 더하는 보드 기울기(머리 앞뒤축 x, 좌우축 z 둘레)를 12개 조음값으로, 다섯 명 공용으로 맞춤(0.3–2 Hz, 세션 1–5). 세션 6(새 단어), 7(본 단어)에서 지금 모델, 공용, 새 사람, 사람별, null, α 넣은 것과 비교. `SYNTH=male_tilt`면 그 합성을 검사만 함 | `src/articTilt.generated.json`, `fit_tilt12.csv` |
+
+```powershell
+python accel/tools/gyrofit/fit_tilt12.py
+```

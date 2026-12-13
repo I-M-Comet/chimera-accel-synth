@@ -1,0 +1,169 @@
+{
+ "note": "accel/tools/gyrofit/fit_tilt12.py: each board's turn in degrees per unit change of each articulator from the engine's NEUTRAL, about the head's forward axis (x) and lateral axis (z); shared by the five people of data/hybrid_accel_5ch_emg_6ch, fitted to the accelerometers' 0.3-2 Hz band on top of LIP_TILT and the jaw's turns. docs/accel.md 14.8. Regenerate, never edit.",
+ "articulators": [
+  "jaw",
+  "lipAp",
+  "lipProt",
+  "lipWidth",
+  "labiodental",
+  "tbX",
+  "tbY",
+  "ttX",
+  "ttY",
+  "ttCurl",
+  "root",
+  "larynx"
+ ],
+ "sensors": {
+  "S1": {
+   "x": {
+    "jaw": -0.104,
+    "lipAp": -0.466,
+    "lipProt": 7.08,
+    "lipWidth": 1.502,
+    "labiodental": 0.724,
+    "tbX": -0.49,
+    "tbY": 0.097,
+    "ttX": -1.263,
+    "ttY": 0.062,
+    "ttCurl": -1.685,
+    "root": -1.383,
+    "larynx": 2.43
+   },
+   "z": {
+    "jaw": -4.754,
+    "lipAp": 1.751,
+    "lipProt": 4.366,
+    "lipWidth": 0.636,
+    "labiodental": 2.67,
+    "tbX": -2.544,
+    "tbY": -0.272,
+    "ttX": -2.971,
+    "ttY": 0.274,
+    "ttCurl": -1.534,
+    "root": -0.104,
+    "larynx": 1.329
+   }
+  },
+  "S2": {
+   "x": {
+    "jaw": 2.157,
+    "lipAp": 0.308,
+    "lipProt": 0.975,
+    "lipWidth": -0.126,
+    "labiodental": -1.993,
+    "tbX": -1.718,
+    "tbY": -0.057,
+    "ttX": -0.336,
+    "ttY": 0.013,
+    "ttCurl": 0.028,
+    "root": 0.803,
+    "larynx": -1.264
+   },
+   "z": {
+    "jaw": 2.063,
+    "lipAp": 0.488,
+    "lipProt": 2.536,
+    "lipWidth": -1.031,
+    "labiodental": -0.734,
+    "tbX": -0.669,
+    "tbY": -0.1,
+    "ttX": -0.53,
+    "ttY": 0.044,
+    "ttCurl": -0.789,
+    "root": -0.126,
+    "larynx": -0.564
+   }
+  },
+  "S3": {
+   "x": {
+    "jaw": 2.18,
+    "lipAp": 1.893,
+    "lipProt": 4.962,
+    "lipWidth": 4.933,
+    "labiodental": -0.927,
+    "tbX": -1.167,
+    "tbY": 0.827,
+    "ttX": -0.25,
+    "ttY": 0.274,
+    "ttCurl": 0.998,
+    "root": 1.701,
+    "larynx": 0.392
+   },
+   "z": {
+    "jaw": 1.009,
+    "lipAp": -0.004,
+    "lipProt": -4.357,
+    "lipWidth": -4.692,
+    "labiodental": -0.227,
+    "tbX": 2.341,
+    "tbY": -0.17,
+    "ttX": 1.042,
+    "ttY": 0.225,
+    "ttCurl": -3.088,
+    "root": -2.368,
+    "larynx": -0.596
+   }
+  },
+  "S4": {
+   "x": {
+    "jaw": 3.928,
+    "lipAp": -0.476,
+    "lipProt": 3.881,
+    "lipWidth": 1.898,
+    "labiodental": 0.012,
+    "tbX": -1.516,
+    "tbY": 0.458,
+    "ttX": -0.747,
+    "ttY": 0.118,
+    "ttCurl": 1.417,
+    "root": 1.191,
+    "larynx": 1.293
+   },
+   "z": {
+    "jaw": 3.064,
+    "lipAp": -0.251,
+    "lipProt": 1.802,
+    "lipWidth": 2.306,
+    "labiodental": 0.708,
+    "tbX": 0.2,
+    "tbY": 0.138,
+    "ttX": -0.327,
+    "ttY": -0.035,
+    "ttCurl": -0.961,
+    "root": -1.356,
+    "larynx": 1.205
+   }
+  },
+  "S5": {
+   "x": {
+    "jaw": 1.951,
+    "lipAp": -0.162,
+    "lipProt": 1.134,
+    "lipWidth": 1.623,
+    "labiodental": 0.264,
+    "tbX": -0.642,
+    "tbY": -0.051,
+    "ttX": 0.148,
+    "ttY": 0.061,
+    "ttCurl": 0.915,
+    "root": 1.353,
+    "larynx": 0.266
+   },
+   "z": {
+    "jaw": -5.149,
+    "lipAp": -0.955,
+    "lipProt": -2.479,
+    "lipWidth": -5.697,
+    "labiodental": 1.223,
+    "tbX": 2.623,
+    "tbY": -1.419,
+    "ttX": -0.219,
+    "ttY": -0.262,
+    "ttCurl": -4.804,
+    "root": -4.431,
+    "larynx": 0.218
+   }
+  }
+ }
+}

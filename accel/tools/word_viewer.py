@@ -3,7 +3,7 @@ Word trials side by side, in a window you can step through: the synthetic sensor
 people's recordings of the same word. One row per sensor (S1-S5); one column for the synthetic, then
 one per person.
 
-    python accel/tools/word_viewer.py [--smooth HZ] [--session N] [--trial K] [--band LO HI] [--align] [--save PNG]
+    python accel/tools/word_viewer.py [--smooth HZ] [--tilt] [--session N] [--trial K] [--band LO HI] [--align] [--save PNG]
 
 The synthetic is synth-batch.ts's output for the word (111 Hz like the recordings, gravity in, no noise,
 no bias) with the paths smoothed at --smooth Hz before they are differentiated (0: not smoothed; the
@@ -11,6 +11,11 @@ default here). It is read from any folder under --synth-root that synth-batch wr
 settings (body, rate 1, that smoothing, 111 Hz), and a word that is in none of them is synthesized on
 the spot: synth-batch.ts on that one word (with its list's labelled pronunciation), about 0.6 s, into
 <synth-root>/viewer/<body>_smooth<HZ>/. The folders of earlier runs are only read.
+
+--tilt shows the model with the boards' fitted tilt (sensors.ts ARTIC_TILT, accel.md 14.8): only folders
+synth-batch made with it are read (results/synth/male_tilt), a word not there is made with it (into
+<body>_smooth<HZ>_tilt/), and the smoothing defaults to 12 Hz, the fit's. Without it, only folders made
+without it.
 
 Each axis is shown in mg with its median taken off (gravity out), or band-passed (zero phase, the
 filter compare.py uses) with --band. x, y, z in red, green, blue. Each column shows its whole signal on its
@@ -71,9 +76,9 @@ def word_lists(data: Path) -> dict[int, dict[int, dict[str, str]]]:
 class SynthSource:
     """the synthetic readings of a word at one smoothing: from a matching synth-batch folder, else made now"""
 
-    def __init__(self, root: Path, smooth: float, body: str, bun: str):
-        self.root, self.smooth, self.body, self.bun = root, smooth, body, bun
-        self.cache = root / "viewer" / f"{body}_smooth{smooth:g}"
+    def __init__(self, root: Path, smooth: float, body: str, bun: str, tilt: bool = False):
+        self.root, self.smooth, self.body, self.bun, self.tilt = root, smooth, body, bun, tilt
+        self.cache = root / "viewer" / (f"{body}_smooth{smooth:g}" + ("_tilt" if tilt else ""))
         self.folders = [p.parent for p in sorted(root.glob("*/index.json")) + sorted(root.glob("viewer/*/index.json"))
                         if self._matches(p) and p.parent != self.cache]
         self.indexes: dict[Path, dict] = {}
@@ -84,7 +89,8 @@ class SynthSource:
         except (OSError, ValueError, KeyError):
             return False
         sp = s.get("sensor", {})
-        return (s.get("body") == self.body and float(s.get("rate", 1)) == 1.0
+        tilt = float(s.get("coupling", {}).get("articTilt", 0))  # outputs before ARTIC_TILT: none
+        return (tilt == (1.0 if self.tilt else 0.0) and s.get("body") == self.body and float(s.get("rate", 1)) == 1.0
                 and float(s.get("trajectorySmoothingHz", -1)) == self.smooth and float(sp.get("fs", 0)) == FS
                 and sp.get("noise") == 0 and sp.get("bias") == 0 and sp.get("gravity") is True)
 
@@ -108,7 +114,8 @@ class SynthSource:
             lst = Path(tmp) / "word.csv"
             lst.write_text(f"Number,Content,English\n{row['Number']},{row['Content']},{row.get('English', '')}\n", encoding="utf-8")
             cmd = [self.bun, str(TOOLS / "synth-batch.ts"), "--list", str(lst), "--out", str(self.cache),
-                   "--body", self.body, "--fs", f"{FS:g}", "--smooth", f"{self.smooth:g}"]
+                   "--body", self.body, "--fs", f"{FS:g}", "--smooth", f"{self.smooth:g}",
+                   "--artic-tilt", "1" if self.tilt else "0"]
             try:
                 r = subprocess.run(cmd, cwd=REPO, capture_output=True, text=True, encoding="utf-8", errors="replace")
             except FileNotFoundError:
@@ -155,7 +162,7 @@ class Viewer:
         self.order = [(s, k) for s in sorted(self.lists) for k in sorted(self.lists[s])]
         root = self.data / "word"
         self.subjects = sorted(d.name for d in root.iterdir() if (d / "IMU").is_dir())
-        self.src = SynthSource(Path(a.synth_root), a.smooth, a.body, a.bun)
+        self.src = SynthSource(Path(a.synth_root), a.smooth, a.body, a.bun, a.tilt)
         self.share_y, self.align = False, a.align
         self.pos = self._find(a.session, a.trial)
         if self.pos is None:
@@ -274,7 +281,8 @@ class Viewer:
             f, it, ts, x, phones = self.src.get(row, lambda w: self._say(f"\"{w}\" 합성 중 (평활 {self.a.smooth:g} Hz)…", now=True))
             self._say("")
             spans = [(ts[i0], ts[min(i1, len(ts) - 1)], p) for i0, i1, p in runs_of(phones)]
-            cols.append((f"합성 · 발화 {it['speechEnd'] - it['speechStart']:.2f} s", ts, x, spans))
+            name = "합성 (기울기 보정)" if self.a.tilt else "합성"
+            cols.append((f"{name} · 발화 {it['speechEnd'] - it['speechStart']:.2f} s", ts, x, spans))
             where = Path(os.path.relpath(f, self.a.synth_root)).as_posix()
             transcription = it["transcription"]
         except RuntimeError as e:
@@ -387,7 +395,8 @@ class Viewer:
 def main() -> None:
     ws = REPO.parent
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--smooth", type=float, default=0.0, help="the synthetic paths' smoothing (Hz; 0: none, synth-batch's default is 12)")
+    p.add_argument("--smooth", type=float, help="the synthetic paths' smoothing (Hz; 0: none, synth-batch's default is 12). Default 0, 12 with --tilt")
+    p.add_argument("--tilt", action="store_true", help="the model with the boards' fitted tilt (ARTIC_TILT, accel.md 14.8): results/synth/male_tilt")
     p.add_argument("--session", type=int, default=1)
     p.add_argument("--trial", type=int, default=1, help="the trial (the list's Number, the recording's word<k>.mat)")
     p.add_argument("--band", nargs=2, type=float, metavar=("LO", "HI"), help="band-pass both (Hz) instead of taking the median off")
@@ -399,6 +408,8 @@ def main() -> None:
     p.add_argument("--save", metavar="PNG", help="draw --session/--trial to this file instead of opening a window")
     p.add_argument("--backend", default="TkAgg", help="matplotlib's window backend")
     a = p.parse_args()
+    if a.smooth is None:
+        a.smooth = 12.0 if a.tilt else 0.0
     sys.stdout.reconfigure(encoding="utf-8")
     sys.stderr.reconfigure(encoding="utf-8")
     if not (Path(a.data) / "word").is_dir():
@@ -409,7 +420,7 @@ def main() -> None:
         plt.switch_backend(a.backend)
     v = Viewer(a, interactive=not a.save)
     rel = lambda f: Path(os.path.relpath(f, a.synth_root)).as_posix()  # noqa: E731
-    print(f"synthetic at smoothing {a.smooth:g} Hz from: " + (", ".join(rel(f) for f in v.src.folders) or "none yet")
+    print(f"synthetic{' with the fitted tilt' if a.tilt else ''} at smoothing {a.smooth:g} Hz from: " + (", ".join(rel(f) for f in v.src.folders) or "none yet")
           + f"; words not there are made in {rel(v.src.cache)}")
     v.draw()
     if a.save:

@@ -62,6 +62,7 @@ export function toMeta(m: MetaInput): object {
       "S2 takes `coupling.corner` of the mouth corner's movement, the rest from the jaw-carried skin",
       "S1-S3 also turn (about the head's lateral axis) and twist (about the board's own X axis) with the lips and jaw, as fitted to the recordings' gyroscopes (sensors.ts LIP_TILT), scaled by `coupling.lipTilt`",
       "S5 (under the chin) is not in the engine's anatomy: an assumed coupling to the jaw, tongue body and hyoid",
+      "S1-S5 also tilt with all 12 of the mouth's articulators, about the head's forward and lateral axes, as fitted to the recordings' accelerometers (sensors.ts ARTIC_TILT, shared by the five participants), scaled by `coupling.articTilt`",
       "REF moves only with the head",
     ],
     sites: m.sites.map((s) => ({ id: s.id, name: s.name, restCm: s.rest, axisX: s.axes[0], axisY: s.axes[1], axisZ: s.axes[2] })),
