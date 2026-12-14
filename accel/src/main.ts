@@ -163,8 +163,13 @@ const pivotNow = (): [number, number, number] => {
 const sway = () => ({ deg: num("sway"), seed: num("seed") });
 const spec = () => ({ fs: num("fs"), cutoff: num("cutoff"), noise: num("noise"), bias: num("bias"), gravity: checked("gravity"), seed: num("seed") });
 
+/** whose tilt the boards take: "" the five's shared fit, else one participant's own */
+const tiltWho = () => $<HTMLSelectElement>("tiltWho").value;
+for (const p of Object.keys(S.ARTIC_TILT_PEOPLE)) $("tiltWho").append(new Option(`${p} 본인`, p));
+
 function readCoupling(): void {
   for (const k of ["corner", "subJaw", "subTongueY", "subTongueX", "subHyoid", "lipTilt", "articTilt"] as const) rig.coupling[k] = num(k);
+  rig.tiltTable = S.ARTIC_TILT_PEOPLE[tiltWho()] ?? S.ARTIC_TILT;
 }
 
 // ------------------------------------------------------------------ the pipeline
@@ -416,7 +421,7 @@ $("sound").addEventListener("change", () => playing && startAudio());
 for (const id of ["fs", "cutoff", "noise", "bias", "gravity", "demean", "shared"]) $(id).addEventListener("change", resample);
 $("seed").addEventListener("change", recompute);
 for (const id of ["smooth", "sway"]) $(id).addEventListener("change", recompute);
-for (const id of ["corner", "subJaw", "subTongueY", "subTongueX", "subHyoid", "lipTilt", "articTilt"])
+for (const id of ["corner", "subJaw", "subTongueY", "subTongueX", "subHyoid", "lipTilt", "articTilt", "tiltWho"])
   $(id).addEventListener("change", () => {
     readCoupling();
     if (rendered) kin = S.kinematics(rendered, rig, A.VoiceModel.articFromArray);
@@ -454,6 +459,7 @@ $("json").addEventListener("click", () => {
     smoothHz: num("smooth"),
     swayDeg: num("sway"),
     coupling: rig.coupling,
+    tiltFit: tiltWho() || "shared",
     sites: rig.sites,
   });
   download(`chimera-accel-${stamp()}.json`, JSON.stringify(meta, null, 2), "application/json");

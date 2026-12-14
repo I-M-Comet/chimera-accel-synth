@@ -1,0 +1,779 @@
+{
+ "note": "accel/tools/gyrofit/fit_tilt12.py: each participant's own board tilt (results/gyrofit/articTilt_<person>.json's sensors), fitted as articTilt.generated.json is but to that person's word trials of sessions 1-5 only; the page's choice of whose tilt. docs/accel.md 14.8. Regenerate, never edit.",
+ "articulators": [
+  "jaw",
+  "lipAp",
+  "lipProt",
+  "lipWidth",
+  "labiodental",
+  "tbX",
+  "tbY",
+  "ttX",
+  "ttY",
+  "ttCurl",
+  "root",
+  "larynx"
+ ],
+ "people": {
+  "HHJ": {
+   "S1": {
+    "x": {
+     "jaw": 0.226,
+     "lipAp": -1.667,
+     "lipProt": 5.542,
+     "lipWidth": 3.419,
+     "labiodental": -0.815,
+     "tbX": 0.533,
+     "tbY": -0.02,
+     "ttX": -0.97,
+     "ttY": -0.068,
+     "ttCurl": -1.29,
+     "root": -1.657,
+     "larynx": 4.325
+    },
+    "z": {
+     "jaw": -4.783,
+     "lipAp": 3.076,
+     "lipProt": 3.422,
+     "lipWidth": -2.449,
+     "labiodental": 2.331,
+     "tbX": -4.461,
+     "tbY": -0.704,
+     "ttX": -2.351,
+     "ttY": 0.238,
+     "ttCurl": 0.779,
+     "root": 1.944,
+     "larynx": -3.058
+    }
+   },
+   "S2": {
+    "x": {
+     "jaw": 4.508,
+     "lipAp": 0.558,
+     "lipProt": 0.247,
+     "lipWidth": 0.346,
+     "labiodental": -2.55,
+     "tbX": -3.157,
+     "tbY": -0.396,
+     "ttX": 0.818,
+     "ttY": 0.363,
+     "ttCurl": -0.732,
+     "root": 1.177,
+     "larynx": -3.555
+    },
+    "z": {
+     "jaw": 0.325,
+     "lipAp": 0.271,
+     "lipProt": -0.922,
+     "lipWidth": 0.476,
+     "labiodental": -0.695,
+     "tbX": -0.212,
+     "tbY": -0.23,
+     "ttX": -0.642,
+     "ttY": 0.081,
+     "ttCurl": -0.972,
+     "root": 1.257,
+     "larynx": -2.879
+    }
+   },
+   "S3": {
+    "x": {
+     "jaw": 1.533,
+     "lipAp": 1.26,
+     "lipProt": 6.866,
+     "lipWidth": 7.069,
+     "labiodental": -0.531,
+     "tbX": -1.789,
+     "tbY": 1.094,
+     "ttX": -1.069,
+     "ttY": 0.251,
+     "ttCurl": 0.763,
+     "root": 1.997,
+     "larynx": 0.69
+    },
+    "z": {
+     "jaw": -0.446,
+     "lipAp": -0.542,
+     "lipProt": -3.873,
+     "lipWidth": -7.414,
+     "labiodental": 1.119,
+     "tbX": 4.187,
+     "tbY": -0.124,
+     "ttX": 1.397,
+     "ttY": 0.161,
+     "ttCurl": -5.876,
+     "root": -6.016,
+     "larynx": 2.029
+    }
+   },
+   "S4": {
+    "x": {
+     "jaw": 3.381,
+     "lipAp": -1.027,
+     "lipProt": 4.818,
+     "lipWidth": 2.487,
+     "labiodental": -0.864,
+     "tbX": -1.697,
+     "tbY": 0.069,
+     "ttX": -1.054,
+     "ttY": 0.037,
+     "ttCurl": 2.118,
+     "root": 2.191,
+     "larynx": 0.227
+    },
+    "z": {
+     "jaw": 0.831,
+     "lipAp": -0.326,
+     "lipProt": 1.946,
+     "lipWidth": 4.982,
+     "labiodental": 0.637,
+     "tbX": 1.232,
+     "tbY": 0.41,
+     "ttX": -1.056,
+     "ttY": -0.142,
+     "ttCurl": -0.234,
+     "root": -1.004,
+     "larynx": 2.805
+    }
+   },
+   "S5": {
+    "x": {
+     "jaw": 2.186,
+     "lipAp": 0.208,
+     "lipProt": 0.881,
+     "lipWidth": 0.856,
+     "labiodental": 0.271,
+     "tbX": -0.762,
+     "tbY": -0.326,
+     "ttX": 0.269,
+     "ttY": 0.103,
+     "ttCurl": 0.681,
+     "root": 2.087,
+     "larynx": -0.41
+    },
+    "z": {
+     "jaw": -7.93,
+     "lipAp": -0.794,
+     "lipProt": -3.61,
+     "lipWidth": -12.198,
+     "labiodental": 3.413,
+     "tbX": 3.737,
+     "tbY": -1.123,
+     "ttX": 0.029,
+     "ttY": -0.08,
+     "ttCurl": -8.748,
+     "root": -8.754,
+     "larynx": 3.107
+    }
+   }
+  },
+  "JJH": {
+   "S1": {
+    "x": {
+     "jaw": 0.566,
+     "lipAp": 0.216,
+     "lipProt": 6.837,
+     "lipWidth": -0.832,
+     "labiodental": 0.703,
+     "tbX": -0.852,
+     "tbY": 0.445,
+     "ttX": -0.681,
+     "ttY": 0.003,
+     "ttCurl": -0.829,
+     "root": -0.769,
+     "larynx": 1.776
+    },
+    "z": {
+     "jaw": -4.979,
+     "lipAp": 2.157,
+     "lipProt": 3.206,
+     "lipWidth": -0.267,
+     "labiodental": -0.485,
+     "tbX": -1.006,
+     "tbY": -0.173,
+     "ttX": -0.949,
+     "ttY": 0.036,
+     "ttCurl": -0.381,
+     "root": -0.888,
+     "larynx": 1.513
+    }
+   },
+   "S2": {
+    "x": {
+     "jaw": 2.685,
+     "lipAp": 1.265,
+     "lipProt": 3.361,
+     "lipWidth": -1.434,
+     "labiodental": -2.028,
+     "tbX": -1.674,
+     "tbY": 0.406,
+     "ttX": 0.051,
+     "ttY": -0.153,
+     "ttCurl": 0.514,
+     "root": -0.666,
+     "larynx": -0.011
+    },
+    "z": {
+     "jaw": 5.136,
+     "lipAp": 0.523,
+     "lipProt": 5.497,
+     "lipWidth": -3.329,
+     "labiodental": -2.039,
+     "tbX": -1.398,
+     "tbY": -0.149,
+     "ttX": 0.074,
+     "ttY": -0.065,
+     "ttCurl": 0.685,
+     "root": -1.375,
+     "larynx": 0.554
+    }
+   },
+   "S3": {
+    "x": {
+     "jaw": 1.517,
+     "lipAp": 3.617,
+     "lipProt": 3.199,
+     "lipWidth": 0.253,
+     "labiodental": -1.506,
+     "tbX": -0.71,
+     "tbY": 0.557,
+     "ttX": 1.468,
+     "ttY": 0.359,
+     "ttCurl": 0.596,
+     "root": 0.567,
+     "larynx": -0.14
+    },
+    "z": {
+     "jaw": -0.55,
+     "lipAp": 1.08,
+     "lipProt": -8.144,
+     "lipWidth": -4.439,
+     "labiodental": -2.334,
+     "tbX": 1.834,
+     "tbY": -0.063,
+     "ttX": 1.72,
+     "ttY": 0.496,
+     "ttCurl": -2.555,
+     "root": -1.16,
+     "larynx": -3.592
+    }
+   },
+   "S4": {
+    "x": {
+     "jaw": 5.905,
+     "lipAp": -0.487,
+     "lipProt": 3.621,
+     "lipWidth": 1.817,
+     "labiodental": 0.168,
+     "tbX": -1.555,
+     "tbY": 0.564,
+     "ttX": 0.72,
+     "ttY": 0.042,
+     "ttCurl": 1.586,
+     "root": 0.452,
+     "larynx": 1.99
+    },
+    "z": {
+     "jaw": 4.996,
+     "lipAp": -0.488,
+     "lipProt": 0.605,
+     "lipWidth": 0.744,
+     "labiodental": 0.432,
+     "tbX": -0.144,
+     "tbY": 0.194,
+     "ttX": -0.103,
+     "ttY": -0.059,
+     "ttCurl": -0.71,
+     "root": -0.956,
+     "larynx": 0.577
+    }
+   },
+   "S5": {
+    "x": {
+     "jaw": 1.574,
+     "lipAp": -0.256,
+     "lipProt": 0.972,
+     "lipWidth": 1.24,
+     "labiodental": 0.27,
+     "tbX": -0.42,
+     "tbY": 0.006,
+     "ttX": 0.159,
+     "ttY": 0.04,
+     "ttCurl": 0.213,
+     "root": 0.7,
+     "larynx": 0.861
+    },
+    "z": {
+     "jaw": -3.616,
+     "lipAp": -0.779,
+     "lipProt": -2.462,
+     "lipWidth": -0.228,
+     "labiodental": 0.906,
+     "tbX": 1.839,
+     "tbY": -0.52,
+     "ttX": -0.617,
+     "ttY": -0.187,
+     "ttCurl": -2.927,
+     "root": -0.536,
+     "larynx": -1.174
+    }
+   }
+  },
+  "LJSA": {
+   "S1": {
+    "x": {
+     "jaw": -1.191,
+     "lipAp": -0.05,
+     "lipProt": 7.561,
+     "lipWidth": 0.215,
+     "labiodental": 3.13,
+     "tbX": -0.813,
+     "tbY": -0.439,
+     "ttX": -2.457,
+     "ttY": 0.206,
+     "ttCurl": -1.493,
+     "root": 0.416,
+     "larynx": 1.087
+    },
+    "z": {
+     "jaw": -5.3,
+     "lipAp": 0.327,
+     "lipProt": 5.896,
+     "lipWidth": 2.659,
+     "labiodental": 5.344,
+     "tbX": -1.863,
+     "tbY": -0.986,
+     "ttX": -5.085,
+     "ttY": 0.396,
+     "ttCurl": -3.663,
+     "root": 1.586,
+     "larynx": 2.559
+    }
+   },
+   "S2": {
+    "x": {
+     "jaw": -1.099,
+     "lipAp": 0.052,
+     "lipProt": -0.584,
+     "lipWidth": -0.518,
+     "labiodental": -1.333,
+     "tbX": -0.539,
+     "tbY": -0.456,
+     "ttX": -0.659,
+     "ttY": -0.113,
+     "ttCurl": -1.355,
+     "root": -0.037,
+     "larynx": -1.985
+    },
+    "z": {
+     "jaw": 1.075,
+     "lipAp": 0.126,
+     "lipProt": 1.899,
+     "lipWidth": -4.317,
+     "labiodental": 0.077,
+     "tbX": 0.348,
+     "tbY": -1.018,
+     "ttX": -1.965,
+     "ttY": -0.016,
+     "ttCurl": -2.055,
+     "root": -0.628,
+     "larynx": -1.441
+    }
+   },
+   "S3": {
+    "x": {
+     "jaw": 4.599,
+     "lipAp": 1.39,
+     "lipProt": 5.799,
+     "lipWidth": 4.957,
+     "labiodental": -0.26,
+     "tbX": -1.029,
+     "tbY": 0.494,
+     "ttX": -1.159,
+     "ttY": 0.191,
+     "ttCurl": 1.171,
+     "root": 2.383,
+     "larynx": 0.336
+    },
+    "z": {
+     "jaw": 3.478,
+     "lipAp": -2.621,
+     "lipProt": 1.864,
+     "lipWidth": -2.28,
+     "labiodental": -0.207,
+     "tbX": -0.163,
+     "tbY": -0.513,
+     "ttX": -1.523,
+     "ttY": -0.05,
+     "ttCurl": -1.079,
+     "root": -0.084,
+     "larynx": -0.25
+    }
+   },
+   "S4": {
+    "x": {
+     "jaw": 3.089,
+     "lipAp": 0.111,
+     "lipProt": 4.29,
+     "lipWidth": 1.766,
+     "labiodental": 0.787,
+     "tbX": -1.052,
+     "tbY": 0.54,
+     "ttX": -1.259,
+     "ttY": -0.027,
+     "ttCurl": 0.438,
+     "root": 1.225,
+     "larynx": 0.708
+    },
+    "z": {
+     "jaw": 3.631,
+     "lipAp": -0.36,
+     "lipProt": 2.011,
+     "lipWidth": 0.684,
+     "labiodental": 1.289,
+     "tbX": -0.258,
+     "tbY": -0.017,
+     "ttX": -0.628,
+     "ttY": -0.012,
+     "ttCurl": -1.278,
+     "root": -1.302,
+     "larynx": 0.693
+    }
+   },
+   "S5": {
+    "x": {
+     "jaw": 3.309,
+     "lipAp": -0.262,
+     "lipProt": 2.374,
+     "lipWidth": 3.402,
+     "labiodental": 0.232,
+     "tbX": -1.18,
+     "tbY": 0.418,
+     "ttX": 0.175,
+     "ttY": 0.121,
+     "ttCurl": 1.272,
+     "root": 1.101,
+     "larynx": 1.279
+    },
+    "z": {
+     "jaw": -3.494,
+     "lipAp": -1.382,
+     "lipProt": -0.79,
+     "lipWidth": -2.883,
+     "labiodental": 0.891,
+     "tbX": 1.644,
+     "tbY": -1.868,
+     "ttX": -0.381,
+     "ttY": 0.059,
+     "ttCurl": -3.538,
+     "root": -3.414,
+     "larynx": 0.547
+    }
+   }
+  },
+  "LTG": {
+   "S1": {
+    "x": {
+     "jaw": -0.212,
+     "lipAp": 0.548,
+     "lipProt": 5.428,
+     "lipWidth": 0.881,
+     "labiodental": 1.051,
+     "tbX": -0.237,
+     "tbY": 0.704,
+     "ttX": -0.09,
+     "ttY": 0.186,
+     "ttCurl": -2.254,
+     "root": -1.051,
+     "larynx": 1.805
+    },
+    "z": {
+     "jaw": -2.697,
+     "lipAp": 2.867,
+     "lipProt": 5.034,
+     "lipWidth": 3.677,
+     "labiodental": 3.593,
+     "tbX": -1.238,
+     "tbY": 1.139,
+     "ttX": 0.188,
+     "ttY": 0.61,
+     "ttCurl": -1.753,
+     "root": 0.114,
+     "larynx": 1.471
+    }
+   },
+   "S2": {
+    "x": {
+     "jaw": 3.185,
+     "lipAp": -0.474,
+     "lipProt": 1.602,
+     "lipWidth": 2.917,
+     "labiodental": -3.099,
+     "tbX": -1.865,
+     "tbY": 0.414,
+     "ttX": -1.424,
+     "ttY": -0.011,
+     "ttCurl": 2.436,
+     "root": 2.938,
+     "larynx": 0.726
+    },
+    "z": {
+     "jaw": 1.787,
+     "lipAp": 0.719,
+     "lipProt": 5.756,
+     "lipWidth": -1.042,
+     "labiodental": -0.311,
+     "tbX": -1.326,
+     "tbY": 0.814,
+     "ttX": -0.011,
+     "ttY": 0.033,
+     "ttCurl": -1.377,
+     "root": -1.388,
+     "larynx": 1.388
+    }
+   },
+   "S3": {
+    "x": {
+     "jaw": 0.927,
+     "lipAp": 1.561,
+     "lipProt": 1.537,
+     "lipWidth": 1.035,
+     "labiodental": 0.404,
+     "tbX": -0.213,
+     "tbY": 0.66,
+     "ttX": 0.07,
+     "ttY": 0.214,
+     "ttCurl": 0.044,
+     "root": 0.305,
+     "larynx": 0.669
+    },
+    "z": {
+     "jaw": -3.473,
+     "lipAp": 4.385,
+     "lipProt": -5.777,
+     "lipWidth": -1.498,
+     "labiodental": 1.682,
+     "tbX": 3.101,
+     "tbY": -0.513,
+     "ttX": 2.564,
+     "ttY": 0.653,
+     "ttCurl": -3.403,
+     "root": -1.874,
+     "larynx": -2.133
+    }
+   },
+   "S4": {
+    "x": {
+     "jaw": 6.367,
+     "lipAp": -0.559,
+     "lipProt": 3.427,
+     "lipWidth": 2.75,
+     "labiodental": 0.535,
+     "tbX": -2.454,
+     "tbY": 0.938,
+     "ttX": -0.627,
+     "ttY": 0.59,
+     "ttCurl": 3.878,
+     "root": 2.606,
+     "larynx": 2.736
+    },
+    "z": {
+     "jaw": 2.48,
+     "lipAp": -0.061,
+     "lipProt": 3.466,
+     "lipWidth": 3.002,
+     "labiodental": 1.305,
+     "tbX": -0.016,
+     "tbY": 0.405,
+     "ttX": 0.617,
+     "ttY": 0.135,
+     "ttCurl": -2.279,
+     "root": -2.886,
+     "larynx": 1.559
+    }
+   },
+   "S5": {
+    "x": {
+     "jaw": 1.685,
+     "lipAp": -0.265,
+     "lipProt": -0.021,
+     "lipWidth": -0.319,
+     "labiodental": 0.018,
+     "tbX": -0.427,
+     "tbY": -0.291,
+     "ttX": 0.045,
+     "ttY": 0.068,
+     "ttCurl": 1.039,
+     "root": 1.439,
+     "larynx": -0.507
+    },
+    "z": {
+     "jaw": -9.307,
+     "lipAp": -0.255,
+     "lipProt": 0.071,
+     "lipWidth": -1.419,
+     "labiodental": -1.152,
+     "tbX": 2.39,
+     "tbY": -1.54,
+     "ttX": -0.172,
+     "ttY": -1.01,
+     "ttCurl": -4.645,
+     "root": -4.685,
+     "larynx": -2.649
+    }
+   }
+  },
+  "SMC": {
+   "S1": {
+    "x": {
+     "jaw": 1.326,
+     "lipAp": -0.276,
+     "lipProt": 6.59,
+     "lipWidth": -0.577,
+     "labiodental": 0.233,
+     "tbX": -1.441,
+     "tbY": 0.282,
+     "ttX": -1.434,
+     "ttY": 0.134,
+     "ttCurl": -0.5,
+     "root": -0.807,
+     "larynx": 2.661
+    },
+    "z": {
+     "jaw": -2.237,
+     "lipAp": -0.406,
+     "lipProt": 2.953,
+     "lipWidth": -1.882,
+     "labiodental": 1.17,
+     "tbX": -3.362,
+     "tbY": -0.158,
+     "ttX": -3.766,
+     "ttY": 0.233,
+     "ttCurl": -1.169,
+     "root": -1.237,
+     "larynx": 4.227
+    }
+   },
+   "S2": {
+    "x": {
+     "jaw": 1.003,
+     "lipAp": -0.233,
+     "lipProt": 0.419,
+     "lipWidth": -0.863,
+     "labiodental": -1.665,
+     "tbX": -0.967,
+     "tbY": -0.334,
+     "ttX": -1.11,
+     "ttY": -0.21,
+     "ttCurl": 0.343,
+     "root": 1.23,
+     "larynx": -1.529
+    },
+    "z": {
+     "jaw": 2.611,
+     "lipAp": 0.885,
+     "lipProt": 1.066,
+     "lipWidth": 1.074,
+     "labiodental": -0.57,
+     "tbX": -0.503,
+     "tbY": 0.29,
+     "ttX": 0.136,
+     "ttY": 0.137,
+     "ttCurl": -0.8,
+     "root": -0.144,
+     "larynx": 0.561
+    }
+   },
+   "S3": {
+    "x": {
+     "jaw": 2.519,
+     "lipAp": 1.217,
+     "lipProt": 6.484,
+     "lipWidth": 10.045,
+     "labiodental": -2.176,
+     "tbX": -1.698,
+     "tbY": 1.333,
+     "ttX": -0.605,
+     "ttY": 0.409,
+     "ttCurl": 1.57,
+     "root": 2.349,
+     "larynx": 1.089
+    },
+    "z": {
+     "jaw": 4.255,
+     "lipAp": -1.427,
+     "lipProt": -4.211,
+     "lipWidth": -2.429,
+     "labiodental": -1.485,
+     "tbX": 1.738,
+     "tbY": -0.179,
+     "ttX": 1.043,
+     "ttY": -0.025,
+     "ttCurl": -0.749,
+     "root": 0.531,
+     "larynx": -2.119
+    }
+   },
+   "S4": {
+    "x": {
+     "jaw": 1.577,
+     "lipAp": -0.032,
+     "lipProt": 2.456,
+     "lipWidth": -0.509,
+     "labiodental": -0.246,
+     "tbX": -0.847,
+     "tbY": 0.136,
+     "ttX": -1.209,
+     "ttY": 0.035,
+     "ttCurl": 0.268,
+     "root": 0.464,
+     "larynx": 0.891
+    },
+    "z": {
+     "jaw": 4.145,
+     "lipAp": -0.078,
+     "lipProt": 0.887,
+     "lipWidth": 0.697,
+     "labiodental": 0.134,
+     "tbX": 0.07,
+     "tbY": -0.158,
+     "ttX": -0.036,
+     "ttY": 0.044,
+     "ttCurl": -0.975,
+     "root": -1.377,
+     "larynx": 0.944
+    }
+   },
+   "S5": {
+    "x": {
+     "jaw": 0.891,
+     "lipAp": -0.403,
+     "lipProt": 1.157,
+     "lipWidth": 2.389,
+     "labiodental": 0.438,
+     "tbX": -0.324,
+     "tbY": 0.019,
+     "ttX": -0.076,
+     "ttY": -0.002,
+     "ttCurl": 1.041,
+     "root": 0.791,
+     "larynx": 0.517
+    },
+    "z": {
+     "jaw": -1.825,
+     "lipAp": -1.344,
+     "lipProt": -4.14,
+     "lipWidth": -7.862,
+     "labiodental": 0.813,
+     "tbX": 2.978,
+     "tbY": -2.331,
+     "ttX": 0.057,
+     "ttY": -0.433,
+     "ttCurl": -1.695,
+     "root": -1.929,
+     "larynx": -0.73
+    }
+   }
+  }
+ }
+}

@@ -196,6 +196,36 @@ describe("readings", () => {
     }
   });
 
+  test("tiltTable replaces ARTIC_TILT (one person's own fit, synth-batch --tilt-table)", () => {
+    const { rig } = rigFor();
+    const N = M.E.NEUTRAL, T = M.S.ARTIC_TILT, deg = Math.PI / 180;
+    const pos = new Float64Array(18), ang = new Float64Array(6), ro = new Float64Array(6);
+    const ang0 = new Float64Array(6), ro0 = new Float64Array(6);
+    const moved = { ...N, jaw: N.jaw + 0.4, lipProt: N.lipProt + 0.3 };
+    rig.coupling.articTilt = 0;
+    rig.pose(moved, pos, ang0, undefined, undefined, ro0);
+    rig.coupling.articTilt = 1;
+    // a table of twice the shared gains: twice the shared tilt on top of the rest of the model
+    const twice = (g: Record<string, number>) => Object.fromEntries(Object.entries(g).map(([k, v]) => [k, 2 * v]));
+    rig.tiltTable = Object.fromEntries(Object.entries(T).map(([id, t]) => [id, { x: twice(t.x), z: twice(t.z) }])) as typeof T;
+    rig.pose(moved, pos, ang, undefined, undefined, ro);
+    rig.sites.forEach((site, s) => {
+      const t = T[site.id as keyof typeof T];
+      expect(ang[s] - ang0[s]).toBeCloseTo(t ? 2 * (t.z.jaw * 0.4 + t.z.lipProt * 0.3) * deg : 0, 12);
+      expect(ro[s]).toBeCloseTo(t ? 2 * (t.x.jaw * 0.4 + t.x.lipProt * 0.3) * deg : 0, 12);
+    });
+  });
+
+  test("ARTIC_TILT_PEOPLE (the page's choice of whose tilt) has every gain of every person, unlike the shared", () => {
+    const P = M.S.ARTIC_TILT_PEOPLE, T = M.S.ARTIC_TILT;
+    expect(Object.keys(P).sort()).toEqual(["HHJ", "JJH", "LJSA", "LTG", "SMC"]);
+    for (const own of Object.values(P)) {
+      for (const id of ["S1", "S2", "S3", "S4", "S5"] as const)
+        for (const ax of ["x", "z"] as const) for (const a of M.S.TILT_ARTICS) expect(Number.isFinite(own[id][ax][a])).toBe(true);
+      expect(own).not.toEqual(T);
+    }
+  });
+
   test("the mandible sensor's acceleration is the jaw's rotation's", () => {
     const { rig, head, model } = rigFor();
     const fs = 750, f = 3, A = 0.5, J0 = 0.8;

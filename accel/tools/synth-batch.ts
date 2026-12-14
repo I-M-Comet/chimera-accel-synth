@@ -4,10 +4,13 @@
  * files); each distinct Content is said once, through the same pipeline as the /accel/ page.
  *
  *   bun accel/tools/synth-batch.ts --list <csv> [--list <csv> …] --out <dir>
- *       [--body male|female|child] [--fs 111] [--rate 1] [--smooth 12] [--artic-tilt 1] [--force]
+ *       [--body male|female|child] [--fs 111] [--rate 1] [--smooth 12] [--artic-tilt 1] [--tilt-table <json>] [--force]
  *
  * --artic-tilt scales the boards' fitted tilt with the 12 articulators (sensors.ts ARTIC_TILT,
  * `coupling.articTilt`; 0: the model without it). index.json's settings.coupling records it.
+ * --tilt-table replaces ARTIC_TILT with another table of the same form, e.g. one participant's own
+ * fit (<results>/gyrofit/articTilt_<person>.json, fit_tilt12.py); settings.tiltTable records its
+ * file, its subject and its gains (absent: ARTIC_TILT).
  *
  * A list's `English` column, where it has ARPAbet phones ("ae n d"), says how a word was said: the
  * dictionary's entry for the word is replaced by those phones (its stress pattern kept where the
@@ -31,9 +34,9 @@ import { initChimera } from "../../src/wasm/chimera.ts";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
 
-function args(): { lists: string[]; out: string; body: string; fs: number; rate: number; smooth: number; articTilt: number; force: boolean } {
+function args(): { lists: string[]; out: string; body: string; fs: number; rate: number; smooth: number; articTilt: number; tiltTable: string; force: boolean } {
   const a = process.argv.slice(2);
-  const o = { lists: [] as string[], out: "", body: "male", fs: 111, rate: 1, smooth: 12, articTilt: 1, force: false };
+  const o = { lists: [] as string[], out: "", body: "male", fs: 111, rate: 1, smooth: 12, articTilt: 1, tiltTable: "", force: false };
   for (let i = 0; i < a.length; i++) {
     const v = a[i + 1];
     switch (a[i]) {
@@ -44,11 +47,12 @@ function args(): { lists: string[]; out: string; body: string; fs: number; rate:
       case "--rate": o.rate = Number(v); i++; break;
       case "--smooth": o.smooth = Number(v); i++; break;
       case "--artic-tilt": o.articTilt = Number(v); i++; break;
+      case "--tilt-table": o.tiltTable = v; i++; break;
       case "--force": o.force = true; break;
       default: throw new Error(`unknown argument ${a[i]}`);
     }
   }
-  if (!o.lists.length || !o.out) throw new Error("usage: --list <csv> [--list …] --out <dir> [--body male] [--fs 111] [--rate 1] [--smooth 12] [--artic-tilt 1] [--force]");
+  if (!o.lists.length || !o.out) throw new Error("usage: --list <csv> [--list …] --out <dir> [--body male] [--fs 111] [--rate 1] [--smooth 12] [--artic-tilt 1] [--tilt-table <json>] [--force]");
   return o;
 }
 
@@ -124,6 +128,14 @@ const model = new A.VoiceModel(body, Y.ENGINE_FS);
 const head = new H.Anatomy3D();
 const rig = new S.SensorRig(model, head);
 rig.coupling.articTilt = o.articTilt;
+const tiltTable = o.tiltTable ? JSON.parse(readFileSync(resolve(o.tiltTable), "utf8")) : null;
+if (tiltTable) {
+  for (const id of ["S1", "S2", "S3", "S4", "S5"])
+    for (const ax of ["x", "z"])
+      for (const k of S.TILT_ARTICS)
+        if (typeof tiltTable.sensors?.[id]?.[ax]?.[k] !== "number") throw new Error(`--tilt-table: no ${id} ${ax} ${k}`);
+  rig.tiltTable = tiltTable.sensors;
+}
 const pv = head.pivot(model);
 const spec = { ...S.DEFAULT_SPEC, fs: o.fs, cutoff: 0.45 * o.fs, noise: 0, bias: 0, gravity: true };
 
@@ -141,6 +153,7 @@ index.settings = {
   trajectorySmoothingHz: o.smooth,
   sensor: spec,
   coupling: rig.coupling,
+  ...(tiltTable ? { tiltTable: { file: resolve(o.tiltTable), subject: tiltTable.subject ?? null, sensors: tiltTable.sensors } } : {}),
   labelledPronunciations: dict.changed,
   columns: "time_s, phone, then <site>_<axis>_g for S1…S5 and REF, each axis x, y, z",
   kinematics: "<slug>.kin.f32: float32 LE, frames × sites (S1…S5, REF) × [x, y, z (m, head frame), turn (rad, about the head's lateral axis z), twist (rad, about the site's rest X axis), roll (rad, about the head's forward axis x)]; a sensor's axes at a frame are its rest axes twisted about their X, then turned about z, then rolled about x",

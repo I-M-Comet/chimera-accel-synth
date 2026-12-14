@@ -17,12 +17,20 @@ scored (a new person), one person's own tilt, a null (another word's articulator
 with each person x sensor's rotation about gravity (alpha, orient.py) after R. Reads
 prep_artic.npz (measured acceleration with glitches replaced, articulators re-timed) and the
 current synthesis (results/synth/male_lip, compare_lip's timing; SYNTH=<folder under results/synth> to
-check another, e.g. male_tilt, made with this fit: then its R^2 is "model" and nothing is written)."""
+check another, e.g. male_tilt, made with this fit: then its R^2 is "model" and nothing is written).
+
+Each person's own fit (sessions 1-5 of that person, its ridge chosen by leaving one of their sessions
+out) -> <results>/gyrofit/articTilt_<person>.json, in the same form as the shared table:
+synth-batch.ts --tilt-table synthesizes with it, tilt_person.py compares the three. The five together
+-> accel/src/articTiltPeople.generated.json, the page's choice of whose tilt (sensors.ts ARTIC_TILT_PEOPLE).
+
+RATES=0.8,...: the same fit with the model said at slower engine rates too, each word at the rate nearest its
+length (paths.py; prep_artic.py with the same RATES first) -> fit_tilt12_rates.csv; no table is written."""
 import json, os
 import numpy as np
 import pandas as pd
 
-from paths import RESULTS, CACHE  # noqa: E402  (puts accel/tools on the path)
+from paths import RESULTS, CACHE, RATES, SYNTHS, TRIALS, TAG  # noqa: E402  (puts accel/tools on the path)
 import compare as C  # noqa: E402
 
 FS = 111.0
@@ -32,17 +40,19 @@ CAND = ["jaw", "lipAp", "lipProt", "lipWidth", "labiodental", "tbX", "tbY", "ttX
 SENS = ["S1", "S2", "S3", "S4", "S5"]
 K, J = len(CAND), 2              # articulators, turn axes (head x, head z)
 OUT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "src", "articTilt.generated.json"))
+OUT_PEOPLE = os.path.join(os.path.dirname(OUT), "articTiltPeople.generated.json")
 
-z = np.load(os.path.join(CACHE, "prep_artic.npz"), allow_pickle=True)
+z = np.load(os.path.join(CACHE, f"prep_artic{TAG}.npz"), allow_pickle=True)
 acc, reg, trial, subj, sess, content, lens = (z[k] for k in ("acc", "reg", "trial", "subj", "sess", "content", "lens"))
 keys = list(z["keys"])
 ix = [keys.index(k) for k in CAND]
 N = len(lens)
 offs = np.r_[0, np.cumsum(lens)]
-tri = pd.read_csv(f"{RESULTS}/compare_lip/trials.csv")
+tri = pd.read_csv(TRIALS)
 tri = tri[tri.kind == "word"].drop_duplicates(["subject", "session", "number"]).set_index(["subject", "session", "number"])
 meta = np.load(os.path.join(CACHE, "meas.npz"), allow_pickle=True)["meta"]
-syn = C.Rates([f"{RESULTS}/synth/{SYNTH}"], FS, (0.3, 20.0), 0.3, 0.3)
+assert not (RATES and SYNTH != "male_lip"), "RATES fits male_lip's model at several rates; SYNTH scores another folder"
+syn = C.Rates([f"{RESULTS}/synth/{s}" for s in ([SYNTH] if SYNTH != "male_lip" else SYNTHS)], FS, (0.3, 20.0), 0.3, 0.3)
 axes0 = syn.syns[0].axes0                                   # [5, 3 axes, 3 head comps]
 UP = np.array([0.0, 1.0, 0.0])
 # reading change per radian of turn about head x and head z: [5, 3 axes, 2]
@@ -83,6 +93,7 @@ for i in range(N):
     tr = tri.loc[(s_, se, num)]
     m0, m1 = int(round(tr.meas_start_s * FS)), int(round(tr.meas_end_s * FS))
     one, nat, s0, s1 = syn.pick(cont, m1 - m0)
+    assert one.rate == tr.synth_rate, (s_, se, num, one.rate, tr.synth_rate)
     R = np.array([C.rot_between(g, h) for g, h in zip(C.gravity_dirs(nat), gm)])
     k = (m1 - m0) / max(1, s1 - s0) * tr.fit_scale
     cs, cb = (s0 + s1) / 2 / FS, (m0 + m1) / 2 / FS
@@ -147,6 +158,7 @@ def choose_rho(G, B, P, rr, base):
 
 
 rows, gains = [], {}
+owns = {p: {} for p in people}
 for s, sn in enumerate(SENS):
     S0, Sa, Sn = stats(s, use_alpha=False), stats(s), stats(s, use_alpha=False, null=True)
     rr0, rra = S0[3], Sa[3]
@@ -156,7 +168,9 @@ for s, sn in enumerate(SENS):
     gn = fit(np.flatnonzero(tr15), *Sn[:3], rho)
     lopo = {p: fit(np.flatnonzero(tr15 & (subj != p)), *S0[:3], rho) for p in people}
     for p in people:
-        own = fit(np.flatnonzero(tr15 & (subj == p)), *S0[:3], choose_rho(*S0, subj == p))
+        rho_p = choose_rho(*S0, subj == p)
+        own = owns[p][sn] = fit(np.flatnonzero(tr15 & (subj == p)), *S0[:3], rho_p)
+        owns[p][sn + "_rho"] = rho_p
         for ts in (6, 7):
             te = np.flatnonzero((subj == p) & (sess == ts))
             yy = st["yy"][te, s].sum()
@@ -172,7 +186,7 @@ for s, sn in enumerate(SENS):
               f"   z {np.degrees(g[k, 1]):+7.2f} [{np.degrees(sp[:, k, 1].min()):+7.2f}, {np.degrees(sp[:, k, 1].max()):+7.2f}]")
 
 D = pd.DataFrame(rows)
-D.to_csv(os.path.join(CACHE, "fit_tilt12.csv" if SYNTH == "male_lip" else f"fit_tilt12_{SYNTH}.csv"), index=False)
+D.to_csv(os.path.join(CACHE, f"fit_tilt12{TAG}.csv" if SYNTH == "male_lip" else f"fit_tilt12_{SYNTH}.csv"), index=False)
 pd.set_option("display.width", 200)
 cols = ["model", "shared", "new_person", "own", "null", "model_alpha", "shared_alpha"]
 for ts, name in ((6, "session 6: words not in 1-5"), (7, "session 7: the words of 1-5 again")):
@@ -182,7 +196,7 @@ for ts, name in ((6, "session 6: words not in 1-5"), (7, "session 7: the words o
     print("people up over the model: shared", d.assign(u=d.shared > d.model).groupby("sensor").u.sum().to_dict(),
           " new person", d.assign(u=d.new_person > d.model).groupby("sensor").u.sum().to_dict())
 
-if SYNTH != "male_lip":
+if SYNTH != "male_lip" or RATES:
     raise SystemExit(0)
 json.dump({
     "note": "accel/tools/gyrofit/fit_tilt12.py: each board's turn in degrees per unit change of each articulator from the "
@@ -194,3 +208,25 @@ json.dump({
                      "z": {a: round(float(np.degrees(gains[sn][k, 1])), 3) for k, a in enumerate(CAND)}} for sn in SENS},
 }, open(OUT, "w", encoding="utf-8"), indent=1)
 print("\nwrote", OUT)
+own_table = {p: {sn: {"x": {a: round(float(np.degrees(owns[p][sn][k, 0])), 3) for k, a in enumerate(CAND)},
+                      "z": {a: round(float(np.degrees(owns[p][sn][k, 1])), 3) for k, a in enumerate(CAND)}} for sn in SENS}
+             for p in people}
+for p in people:
+    out_p = os.path.join(CACHE, f"articTilt_{p}.json")
+    json.dump({
+        "note": f"accel/tools/gyrofit/fit_tilt12.py: {p}'s own board tilt, fitted as articTilt.generated.json is but to "
+                f"{p}'s word trials of sessions 1-5 only (ridge per sensor in ridge). For synth-batch.ts --tilt-table.",
+        "subject": p,
+        "ridge": {sn: owns[p][sn + "_rho"] for sn in SENS},
+        "articulators": CAND,
+        "sensors": own_table[p],
+    }, open(out_p, "w", encoding="utf-8"), indent=1)
+    print("wrote", out_p)
+json.dump({
+    "note": "accel/tools/gyrofit/fit_tilt12.py: each participant's own board tilt (results/gyrofit/articTilt_<person>.json's "
+            "sensors), fitted as articTilt.generated.json is but to that person's word trials of sessions 1-5 only; "
+            "the page's choice of whose tilt. docs/accel.md 14.8. Regenerate, never edit.",
+    "articulators": CAND,
+    "people": own_table,
+}, open(OUT_PEOPLE, "w", encoding="utf-8"), indent=1)
+print("wrote", OUT_PEOPLE)

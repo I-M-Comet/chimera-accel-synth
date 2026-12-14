@@ -38,6 +38,8 @@ export interface MetaInput {
   smoothHz: number;
   swayDeg: number;
   coupling: Coupling;
+  /** whose tilt (`ARTIC_TILT`'s "shared", or a participant of `ARTIC_TILT_PEOPLE`) */
+  tiltFit: string;
   sites: readonly SensorSite[];
 }
 
@@ -54,6 +56,7 @@ export function toMeta(m: MetaInput): object {
     trajectorySmoothingHz: m.smoothHz,
     headSwayDeg: m.swayDeg,
     coupling: m.coupling,
+    tiltFit: m.tiltFit,
     units: "accelerations in g (1 g = 9.80665 m/s²); positions in cm",
     frame: "head frame: x forward, y up, z out of the right side of the face (the left side is −z); glottis at the origin",
     axes: "per sensor, as the worn boards: Z out of the skin, Y along the skin towards the board's connector (the participant's left), X = Y × Z (down along the skin on the face, back towards the neck under the chin)",
@@ -62,7 +65,7 @@ export function toMeta(m: MetaInput): object {
       "S2 takes `coupling.corner` of the mouth corner's movement, the rest from the jaw-carried skin",
       "S1-S3 also turn (about the head's lateral axis) and twist (about the board's own X axis) with the lips and jaw, as fitted to the recordings' gyroscopes (sensors.ts LIP_TILT), scaled by `coupling.lipTilt`",
       "S5 (under the chin) is not in the engine's anatomy: an assumed coupling to the jaw, tongue body and hyoid",
-      "S1-S5 also tilt with all 12 of the mouth's articulators, about the head's forward and lateral axes, as fitted to the recordings' accelerometers (sensors.ts ARTIC_TILT, shared by the five participants), scaled by `coupling.articTilt`",
+      "S1-S5 also tilt with all 12 of the mouth's articulators, about the head's forward and lateral axes, as fitted to the recordings' accelerometers (`tiltFit`: \"shared\", sensors.ts ARTIC_TILT, shared by the five participants, or one participant's own fit, ARTIC_TILT_PEOPLE), scaled by `coupling.articTilt`",
       "REF moves only with the head",
     ],
     sites: m.sites.map((s) => ({ id: s.id, name: s.name, restCm: s.rest, axisX: s.axes[0], axisY: s.axes[1], axisZ: s.axes[2] })),

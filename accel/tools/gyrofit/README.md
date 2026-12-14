@@ -96,7 +96,7 @@ python accel/tools/gyrofit/gains.py
 
 | 스크립트 | 하는 일 | 쓰는 것 |
 |---|---|---|
-| `prep_artic.py` | 단어 시행마다 가속도(한 표본짜리 튐 제거)와 엔진의 17개 조음값을 실측 시계로 | `prep_artic.npz` |
+| `prep_artic.py` | 단어 시행마다 가속도(한 표본짜리 튐 제거)와 엔진의 17개 조음값을 실측 시계로. `RATES=0.8,…`면 단어마다 고른 느린 속도의 조음값으로(`paths.py`, accel.md 14.8) | `prep_artic.npz` (`RATES`: `prep_artic_rates.npz`) |
 | `artic_accel.py` | 센서마다 세 축의 기울기 대역(`LO`, `HI`, 기본 0.3–2 Hz)을 조음값으로 회귀: 제안, 지금 모델, 고른 입력, 12개 모두, 모두 같은 계수, 하나씩 더하고 빼기. 세션 1–5로 맞추고 6–7로 평가(`TEST=6`: 새 단어만, `TEST=7`: 본 단어만) | `artic_accel_<대역>.csv`, `artic_accel_terms_<대역>.csv` |
 
 ```powershell
@@ -111,8 +111,33 @@ python accel/tools/gyrofit/artic_accel.py
 
 | 스크립트 | 하는 일 | 쓰는 것 |
 |---|---|---|
-| `fit_tilt12.py` | 지금 모델(`synth/male_lip`) 위에 더하는 보드 기울기(머리 앞뒤축 x, 좌우축 z 둘레)를 12개 조음값으로, 다섯 명 공용으로 맞춤(0.3–2 Hz, 세션 1–5). 세션 6(새 단어), 7(본 단어)에서 지금 모델, 공용, 새 사람, 사람별, null, α 넣은 것과 비교. `SYNTH=male_tilt`면 그 합성을 검사만 함 | `src/articTilt.generated.json`, `fit_tilt12.csv` |
+| `fit_tilt12.py` | 지금 모델(`synth/male_lip`) 위에 더하는 보드 기울기(머리 앞뒤축 x, 좌우축 z 둘레)를 12개 조음값으로, 다섯 명 공용으로 맞춤(0.3–2 Hz, 세션 1–5). 세션 6(새 단어), 7(본 단어)에서 지금 모델, 공용, 새 사람, 사람별, null, α 넣은 것과 비교. 사람별 계수(그 사람의 세션 1–5만)도 같은 형식으로 저장하고, 웹 화면용으로 다섯 명을 한 파일에도 씀. `SYNTH=male_tilt`면 그 합성을 검사만 함. `RATES=0.8,…`면 느린 속도 합성(`synth/male_lip_rate<r>`, `compare_lip_rates`)으로 맞춰 비교만 함 | `src/articTilt.generated.json`, `src/articTiltPeople.generated.json`, `fit_tilt12.csv`, `articTilt_<사람>.json` (`RATES`: `fit_tilt12_rates.csv`만) |
+| `tilt_person.py` | 단어 시행마다 이전 모델(`male_lip`), 공용 보정(`male_tilt`), 본인 보정(`male_tilt_<사람>`, `synth-batch.ts --tilt-table`)을 실측 기울기 대역과 비교(센서마다 R²). 사람마다 R² 그림, 계수 그림, 예시 시행 그림. `--view`: 한 사람의 시행을 센서 5 × 축 3으로 넘겨 보는 창(`--save`면 PNG) | `tilt_person.csv`, `tilt_person_summary.csv`, `figs_person/*.png` |
+| `tilt_example.py [--sensor S1] [--session 6] [--subject LTG --number 1]` | 한 센서·세션의 시행마다 실측 기울기 대역의 R²: 보정 전(`male_lip`), 맞춤이 예측한 것, 보정 후(`male_tilt`). `--subject`, `--number`를 주면 그 시행의 곡선(실측, 남은 몫, 예측, 각도, 조음값, 1°당 축 변화)을 JSON으로 | `tilt_example_<센서>_s<세션>.csv`, `tilt_example_<사람>_s<세션>_<번호>_<센서>.json` |
+| `tilt_figures.py [JSON]` | 그 JSON으로 설명 자료(`docs/accel_explainer.pptx` 5부)의 그림 다섯 장 | `figs_tilt/*.png` |
 
 ```powershell
 python accel/tools/gyrofit/fit_tilt12.py
+```
+
+사람별 보정을 합성하고 비교하기 (사람마다 한 번, 단어 목록 1–7):
+
+```powershell
+foreach ($p in "HHJ","JJH","LJSA","LTG","SMC") { bun accel/tools/synth-batch.ts --list <data>/word/Word_List_session_1.csv … --list <data>/word/Word_List_session_7.csv --tilt-table <results>/gyrofit/articTilt_$p.json --out <results>/synth/male_tilt_$p }
+```
+
+```powershell
+python accel/tools/gyrofit/tilt_person.py
+```
+
+```powershell
+python accel/tools/gyrofit/tilt_person.py --view --subject LTG --session 6 --number 1
+```
+
+```powershell
+python accel/tools/gyrofit/tilt_example.py --sensor S1 --session 6 --subject LTG --number 1
+```
+
+```powershell
+python accel/tools/gyrofit/tilt_figures.py
 ```

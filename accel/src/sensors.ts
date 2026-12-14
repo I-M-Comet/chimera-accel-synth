@@ -38,6 +38,7 @@ import { type Anatomy3D, REST_ARTIC } from "../../src/ui/render/anatomy3d.ts";
 import { buildProfile, jawAngle } from "../../src/ui/render/profile.ts";
 import { NEUTRAL } from "../../src/wasm/engine.ts";
 import TILT_FIT from "./articTilt.generated.json";
+import TILT_PEOPLE from "./articTiltPeople.generated.json";
 
 export type V3 = [number, number, number];
 /** standard gravity, m/s² */
@@ -127,7 +128,19 @@ export interface ArticTilt {
  * it: S1 31.8 → 41.6 %, S2 −3.5 → 12.5 %, S3 2.1 → 16.8 %, S4 −35.0 → 16.3 %, S5 11.6 → 23.7 %;
  * fitted without the participant scored too: 38.7, 3.5, 7.7, 8.2, 19.5 %. accel/docs/accel.md §14.8.
  */
-export const ARTIC_TILT: Readonly<Record<"S1" | "S2" | "S3" | "S4" | "S5", ArticTilt>> = TILT_FIT.sensors;
+export const ARTIC_TILT: TiltTable = TILT_FIT.sensors;
+
+/** the boards' tilts, one per sensor */
+export type TiltTable = Readonly<Record<"S1" | "S2" | "S3" | "S4" | "S5", ArticTilt>>;
+
+/**
+ * Each participant's own tilt: fitted as `ARTIC_TILT` is but to that person's word trials of sessions
+ * 1–5 only (fit_tilt12.py, articTiltPeople.generated.json: regenerate, never edit), for a person's
+ * recordings against their own tilt (`SensorRig.tiltTable`; synth-batch.ts --tilt-table). R² of the
+ * measured tilt on the 100 new words, re-synthesized (tilt_person.py), mean of the five, shared → own:
+ * S1 42.2 → 47.8 %, S2 11.6 → 27.6 %, S3 15.8 → 30.7 %, S4 15.1 → 29.7 %, S5 23.7 → 32.3 %.
+ */
+export const ARTIC_TILT_PEOPLE: Readonly<Record<string, TiltTable>> = TILT_PEOPLE.people;
 
 /** the upper lip's outline point sensor 1 rides on (index into HumanFrame.upperLip: 6 is the lips' edge, 11 under the nose) */
 const UL_U = 9;
@@ -212,6 +225,9 @@ export class SensorRig {
   private readonly corner0: V3;
   /** how much of the jaw's rotation the skin at sensor 2 takes (the head's own skinning weight) */
   private readonly w2: number;
+  /** the boards' fitted tilt (`ARTIC_TILT`, shared by the five participants); one participant's own
+   * fit (`ARTIC_TILT_PEOPLE`, fit_tilt12.py's articTilt_<person>.json) to compare against it */
+  tiltTable: TiltTable = ARTIC_TILT;
 
   constructor(
     readonly model: VoiceModel,
@@ -356,14 +372,14 @@ export class SensorRig {
   ): void {
     const S = this.sites, C = this.condyle, k = this.k, cp = this.coupling;
     const phi = jawAngle(this.model, a.jaw);
-    // the fitted tilt with all 12 articulators (ARTIC_TILT), radians
+    // the fitted tilt with all 12 articulators (tiltTable, ARTIC_TILT by default), radians
     const fitted = (g: ArticTilt["x"]) => {
       let v = 0;
       for (const n of TILT_ARTICS) v += g[n] * (a[n] - NEUTRAL[n]);
       return (cp.articTilt * v * Math.PI) / 180;
     };
     const put = (i: number, x: number, y: number, z: number, an: number, tw = 0) => {
-      const t = ARTIC_TILT[S[i].id as keyof typeof ARTIC_TILT];
+      const t = this.tiltTable[S[i].id as keyof typeof ARTIC_TILT];
       pos[3 * i] = x;
       pos[3 * i + 1] = y;
       pos[3 * i + 2] = z;
