@@ -1,0 +1,30 @@
+{
+ "note": "accel/tools/gyrofit/fit_shift12.py: how much of the engine's own movement of each site to keep along the head's x (forward), y (up) and z (lateral) axes, shared by the five people of data/hybrid_accel_5ch_emg_6ch, fitted to the accelerometers' 0.3-20 Hz band on top of ARTIC_TILT (1: as the engine moves it; an axis the engine does not move the site along keeps 1). docs/accel.md 14.8. Regenerate, never edit.",
+ "sensors": {
+  "S1": {
+   "x": 1.4398,
+   "y": 0.17496,
+   "z": 1.0
+  },
+  "S2": {
+   "x": 0.27645,
+   "y": 0.23833,
+   "z": -0.052745
+  },
+  "S3": {
+   "x": 0.7764,
+   "y": 0.50531,
+   "z": 1.0
+  },
+  "S4": {
+   "x": 0.20473,
+   "y": -0.0081682,
+   "z": 1.0
+  },
+  "S5": {
+   "x": 0.63269,
+   "y": 0.37314,
+   "z": 1.0
+  }
+ }
+}

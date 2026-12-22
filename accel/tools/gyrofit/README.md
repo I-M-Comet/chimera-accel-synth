@@ -10,6 +10,9 @@
 
 경로는 `paths.py` 한 곳에서 정합니다. 기본값은 저장소 옆의 `../data/hybrid_accel_5ch_emg_6ch`와 `../results`이고,
 환경 변수 `ACCEL_DATA`, `ACCEL_RESULTS`로 바꿀 수 있습니다. 캐시와 출력은 모두 `<results>/gyrofit/`에 씁니다.
+발화 구간 임계값 `FRAC`(기본 0.2, 2026-12-22부터)도 여기서 정합니다. 실측 시간 맞춤은 `compare_lip_f0.2`
+(`compare.py --frac 0.2 --kinds word`)에서 읽고, 합성 쪽 구간도 같은 값으로 잡습니다. `FRAC=0.3`이면 이전처럼
+`compare_lip`입니다. 0.3으로 맞춘 결과는 `<results>/gyrofit_f0.3/`과 `<results>/synth_f0.3/`에 있습니다(`docs/accel.md` 14.8 끝).
 
 ## 순서
 
@@ -114,10 +117,31 @@ python accel/tools/gyrofit/artic_accel.py
 | `fit_tilt12.py` | 지금 모델(`synth/male_lip`) 위에 더하는 보드 기울기(머리 앞뒤축 x, 좌우축 z 둘레)를 12개 조음값으로, 다섯 명 공용으로 맞춤(0.3–2 Hz, 세션 1–5). 세션 6(새 단어), 7(본 단어)에서 지금 모델, 공용, 새 사람, 사람별, null, α 넣은 것과 비교. 사람별 계수(그 사람의 세션 1–5만)도 같은 형식으로 저장하고, 웹 화면용으로 다섯 명을 한 파일에도 씀. `SYNTH=male_tilt`면 그 합성을 검사만 함. `RATES=0.8,…`면 느린 속도 합성(`synth/male_lip_rate<r>`, `compare_lip_rates`)으로 맞춰 비교만 함 | `src/articTilt.generated.json`, `src/articTiltPeople.generated.json`, `fit_tilt12.csv`, `articTilt_<사람>.json` (`RATES`: `fit_tilt12_rates.csv`만) |
 | `tilt_person.py` | 단어 시행마다 이전 모델(`male_lip`), 공용 보정(`male_tilt`), 본인 보정(`male_tilt_<사람>`, `synth-batch.ts --tilt-table`)을 실측 기울기 대역과 비교(센서마다 R²). 사람마다 R² 그림, 계수 그림, 예시 시행 그림. `--view`: 한 사람의 시행을 센서 5 × 축 3으로 넘겨 보는 창(`--save`면 PNG) | `tilt_person.csv`, `tilt_person_summary.csv`, `figs_person/*.png` |
 | `tilt_example.py [--sensor S1] [--session 6] [--subject LTG --number 1]` | 한 센서·세션의 시행마다 실측 기울기 대역의 R²: 보정 전(`male_lip`), 맞춤이 예측한 것, 보정 후(`male_tilt`). `--subject`, `--number`를 주면 그 시행의 곡선(실측, 남은 몫, 예측, 각도, 조음값, 1°당 축 변화)을 JSON으로 | `tilt_example_<센서>_s<세션>.csv`, `tilt_example_<사람>_s<세션>_<번호>_<센서>.json` |
+| `fit_shift12.py` | 기울기 표(공용, 사람별) 위에 더하는 센서 위치 이동(병진)을 12개 조음값으로(머리 x, y, z; 센서당 12 × 3), 공용·새 사람·본인으로 맞춤. 0.3–2 Hz와 0.3–20 Hz 두 대역에서 맞추고, 세 대역(0.3–2, 2–20, 0.3–20 Hz)의 세션 6, 7 R²로 비교. 더 단순한 비교로 엔진의 위치 이동을 머리 축마다 배율로 줄이거나 늘린 것, 아예 뺀 것. 0.3–20 Hz 맞춤에서 공용 배율과 사람별 병진 계수(본인 기울기 위) 표를 씀 | `src/shiftScale.generated.json`, `src/articShiftPeople.generated.json`, `articShift_<사람>.json`, `fit_shift12.csv`, `fit_shift12_info.csv`(릿지, 이동 크기, 배율) |
+| `score_shift.py` | 그 표로 다시 합성한 것(`synth/male_tilt_scale`, `synth/male_tilt_<사람>_shift`)을 세션 6, 7 단어 시행에서 `male_lip`, `male_tilt`, `male_tilt_<사람>`과 함께 세 대역 R²로 채점하고, `fit_shift12.py`의 선형 예측과 나란히 보임 | `score_shift.csv` |
+| `score_frac.py` | 임계값 0.3(`compare_lip`, `synth_f0.3/`)과 0.2(`compare_lip_f0.2`, `synth/`)의 맞춤을 같은 창(두 발화 구간을 합친 것 ± 0.4 s)에서 세 대역 R²로 채점 | `score_frac.csv` |
 | `tilt_figures.py [JSON]` | 그 JSON으로 설명 자료(`docs/accel_explainer.pptx` 5부)의 그림 다섯 장 | `figs_tilt/*.png` |
 
 ```powershell
 python accel/tools/gyrofit/fit_tilt12.py
+```
+
+```powershell
+python accel/tools/gyrofit/fit_shift12.py
+```
+
+병진 보정으로 합성하고 채점하기 (공용 배율 한 번, 사람마다 본인 기울기 + 본인 병진, 단어 목록 1–7):
+
+```powershell
+bun accel/tools/synth-batch.ts --list <data>/word/Word_List_session_1.csv … --list <data>/word/Word_List_session_7.csv --shift-scale 1 --out <results>/synth/male_tilt_scale
+```
+
+```powershell
+foreach ($p in "HHJ","JJH","LJSA","LTG","SMC") { bun accel/tools/synth-batch.ts --list <data>/word/Word_List_session_1.csv … --list <data>/word/Word_List_session_7.csv --tilt-table <results>/gyrofit/articTilt_$p.json --shift-table <results>/gyrofit/articShift_$p.json --out <results>/synth/male_tilt_${p}_shift }
+```
+
+```powershell
+python accel/tools/gyrofit/score_shift.py
 ```
 
 사람별 보정을 합성하고 비교하기 (사람마다 한 번, 단어 목록 1–7):

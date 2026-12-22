@@ -16,7 +16,7 @@ Compared: the current model alone, + the shared tilt, the shared tilt fitted wit
 scored (a new person), one person's own tilt, a null (another word's articulators), and the same
 with each person x sensor's rotation about gravity (alpha, orient.py) after R. Reads
 prep_artic.npz (measured acceleration with glitches replaced, articulators re-timed) and the
-current synthesis (results/synth/male_lip, compare_lip's timing; SYNTH=<folder under results/synth> to
+current synthesis (results/synth/male_lip, paths.TRIALS's timing; SYNTH=<folder under results/synth> to
 check another, e.g. male_tilt, made with this fit: then its R^2 is "model" and nothing is written).
 
 Each person's own fit (sessions 1-5 of that person, its ridge chosen by leaving one of their sessions
@@ -30,7 +30,7 @@ import json, os
 import numpy as np
 import pandas as pd
 
-from paths import RESULTS, CACHE, RATES, SYNTHS, TRIALS, TAG  # noqa: E402  (puts accel/tools on the path)
+from paths import RESULTS, CACHE, RATES, SYNTHS, TRIALS, TAG, FRAC  # noqa: E402  (puts accel/tools on the path)
 import compare as C  # noqa: E402
 
 FS = 111.0
@@ -52,7 +52,7 @@ tri = pd.read_csv(TRIALS)
 tri = tri[tri.kind == "word"].drop_duplicates(["subject", "session", "number"]).set_index(["subject", "session", "number"])
 meta = np.load(os.path.join(CACHE, "meas.npz"), allow_pickle=True)["meta"]
 assert not (RATES and SYNTH != "male_lip"), "RATES fits male_lip's model at several rates; SYNTH scores another folder"
-syn = C.Rates([f"{RESULTS}/synth/{s}" for s in ([SYNTH] if SYNTH != "male_lip" else SYNTHS)], FS, (0.3, 20.0), 0.3, 0.3)
+syn = C.Rates([f"{RESULTS}/synth/{s}" for s in ([SYNTH] if SYNTH != "male_lip" else SYNTHS)], FS, (0.3, 20.0), FRAC, 0.3)
 axes0 = syn.syns[0].axes0                                   # [5, 3 axes, 3 head comps]
 UP = np.array([0.0, 1.0, 0.0])
 # reading change per radian of turn about head x and head z: [5, 3 axes, 2]

@@ -18,7 +18,11 @@ ARTIC = f"{CACHE}/artic"
 RATES = [r for r in os.environ.get("RATES", "").split(",") if r]
 TAG = "_rates" if RATES else ""
 SYNTHS = ["male_lip"] + [f"male_lip_rate{r}" for r in RATES]
-TRIALS = f"{RESULTS}/compare_lip{TAG}/trials.csv"
+# FRAC: the speech spans' threshold (compare.py --frac), the recording's and the synthetic's, and with it the timing:
+# 0.2 (since 2026-12-22, docs/accel.md 14.8) reads results/compare_lip_f0.2 (compare.py --frac 0.2 --kinds word);
+# FRAC=0.3, the fits before, results/compare_lip. Their outputs share <results>/gyrofit (0.3's kept in gyrofit_f0.3).
+FRAC = float(os.environ.get("FRAC", "0.2"))
+TRIALS = f"{RESULTS}/compare_lip{TAG}{'' if FRAC == 0.3 else f'_f{FRAC:g}'}/trials.csv"
 ARTICS = {1.0: ARTIC, **{float(r): f"{ARTIC}_rate{r}" for r in RATES}}   # engine rate -> its articulators
 os.makedirs(CACHE, exist_ok=True)
 if TOOLS not in sys.path:

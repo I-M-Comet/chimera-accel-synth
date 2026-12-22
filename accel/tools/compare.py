@@ -34,7 +34,9 @@ Per trial:
  4. both band-passed (zero phase, default 0.3-20 Hz: gravity and drift out, the same filter for both).
  5. a fitted re-timing (default; --no-fit to skip): the span-on-span timing scaled by up to
     --fit-scale either way and shifted by up to --fit-shift s, one for all 15 axes, the grid point
-    with the best mean r kept. The thresholds' ends are rough (a mouth set before the word, a slow
+    with the best mean r kept (--fit-scale-steps scales evenly in log, --fit-steps shifts; 5 x 5).
+    A wider scale range raises r but the null's more (docs/accel.md 12.1, --frac): it fits chance.
+    The thresholds' ends are rough (a mouth set before the word, a slow
     close); this finds the linear timing that fits best, and the null pairs get the same search.
  6. over the span +- --pad (a sentence: each burst +- pad): Pearson r per sensor axis (at zero lag,
     and the best within +- --max-lag), r of each sensor's vector magnitude (whatever the axes), RMS of
@@ -438,7 +440,7 @@ def analyse(tr: dict, meas_raw: np.ndarray, syn: Rates, items: list[str], nulls:
             return 1.0, 0.0
         l0, l1 = max(0, b0 - pad), min(n, b1 + pad)
         best = (-2.0, 1.0, 0.0)
-        for c in np.geomspace(1 / a.fit_scale, a.fit_scale, a.fit_steps):
+        for c in fit_scales(a):
             for d in np.linspace(-a.fit_shift, a.fit_shift, a.fit_steps):
                 x = bandpass(at(c, d), fs, *band)
                 r = float(np.nanmean([pearson(mbp[l0:l1, i, j], x[l0:l1, i, j]) for i in range(5) for j in range(3)]))
@@ -497,6 +499,11 @@ def analyse(tr: dict, meas_raw: np.ndarray, syn: Rates, items: list[str], nulls:
     return dict(rows=rows, mbp=mbp, sbp=sbp, fbp=fbp, menv=menv, mthr=mthr, bursts=segs, mask=mask, items=items)
 
 
+def fit_scales(a) -> np.ndarray:
+    """the fitted re-timing's scales: --fit-scale-steps points, evenly spaced in log, from 1/--fit-scale to --fit-scale"""
+    return np.geomspace(1 / a.fit_scale, a.fit_scale, getattr(a, "fit_scale_steps", None) or a.fit_steps)
+
+
 def repeat_pair(A: np.ndarray, B: np.ndarray, kind: str, a) -> dict:
     """two measured trials (same person): B re-timed span on span onto A (and fitted, as the synthetic),
     gravity-aligned, band-passed; r per sensor axis over A's span +- pad"""
@@ -528,7 +535,7 @@ def repeat_pair(A: np.ndarray, B: np.ndarray, kind: str, a) -> dict:
     r_span = rs(at())
     best = (-2.0, r_span)
     if not a.no_fit:
-        for c in np.geomspace(1 / a.fit_scale, a.fit_scale, a.fit_steps):
+        for c in fit_scales(a):
             for d in np.linspace(-a.fit_shift, a.fit_shift, a.fit_steps):
                 r = rs(at(c, d))
                 if np.nanmean(r) > best[0]:
@@ -677,7 +684,8 @@ def main() -> None:
     p.add_argument("--no-fit", action="store_true", help="no fitted re-timing (span on span only)")
     p.add_argument("--fit-scale", type=float, default=1.25, help="fitted re-timing: up to this much slower or faster")
     p.add_argument("--fit-shift", type=float, default=0.2, help="fitted re-timing: up to this much earlier or later (s)")
-    p.add_argument("--fit-steps", type=int, default=5, help="grid points per fitted parameter")
+    p.add_argument("--fit-steps", type=int, default=5, help="grid points of the fitted shift (and of the scale, unless --fit-scale-steps)")
+    p.add_argument("--fit-scale-steps", type=int, help="grid points of the fitted scale (default --fit-steps)")
     p.add_argument("--no-repeats", action="store_true", help="skip the recordings-against-themselves reference")
     p.add_argument("--plots", type=int, default=2, help="example plots per subject and kind")
     p.add_argument("--plot", action="append", default=[], metavar="SUBJ/KIND/SESSION/NUMBER", help="also plot this trial")

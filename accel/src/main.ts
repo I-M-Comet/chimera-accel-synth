@@ -167,9 +167,18 @@ const spec = () => ({ fs: num("fs"), cutoff: num("cutoff"), noise: num("noise"),
 const tiltWho = () => $<HTMLSelectElement>("tiltWho").value;
 for (const p of Object.keys(S.ARTIC_TILT_PEOPLE)) $("tiltWho").append(new Option(`${p} 본인`, p));
 
+/** the sites' movement: "" the engine's own, "shared" scaled per axis (SHIFT_SCALE), "own" the tilt's
+ * person's extra movement (ARTIC_SHIFT_PEOPLE, fitted on top of their own tilt, so only with it) */
+const shiftWho = () => $<HTMLSelectElement>("shiftWho").value;
+
 function readCoupling(): void {
   for (const k of ["corner", "subJaw", "subTongueY", "subTongueX", "subHyoid", "lipTilt", "articTilt"] as const) rig.coupling[k] = num(k);
   rig.tiltTable = S.ARTIC_TILT_PEOPLE[tiltWho()] ?? S.ARTIC_TILT;
+  const own = $<HTMLSelectElement>("shiftWho").querySelector<HTMLOptionElement>("option[value=own]")!;
+  own.disabled = !S.ARTIC_SHIFT_PEOPLE[tiltWho()];
+  if (own.disabled && shiftWho() === "own") $<HTMLSelectElement>("shiftWho").value = "";
+  rig.coupling.shiftScale = shiftWho() === "shared" ? 1 : 0;
+  rig.shiftTable = shiftWho() === "own" ? S.ARTIC_SHIFT_PEOPLE[tiltWho()] : null;
 }
 
 // ------------------------------------------------------------------ the pipeline
@@ -421,7 +430,7 @@ $("sound").addEventListener("change", () => playing && startAudio());
 for (const id of ["fs", "cutoff", "noise", "bias", "gravity", "demean", "shared"]) $(id).addEventListener("change", resample);
 $("seed").addEventListener("change", recompute);
 for (const id of ["smooth", "sway"]) $(id).addEventListener("change", recompute);
-for (const id of ["corner", "subJaw", "subTongueY", "subTongueX", "subHyoid", "lipTilt", "articTilt", "tiltWho"])
+for (const id of ["corner", "subJaw", "subTongueY", "subTongueX", "subHyoid", "lipTilt", "articTilt", "tiltWho", "shiftWho"])
   $(id).addEventListener("change", () => {
     readCoupling();
     if (rendered) kin = S.kinematics(rendered, rig, A.VoiceModel.articFromArray);
@@ -460,6 +469,7 @@ $("json").addEventListener("click", () => {
     swayDeg: num("sway"),
     coupling: rig.coupling,
     tiltFit: tiltWho() || "shared",
+    shiftFit: shiftWho() === "own" ? tiltWho() : shiftWho() || "none",
     sites: rig.sites,
   });
   download(`chimera-accel-${stamp()}.json`, JSON.stringify(meta, null, 2), "application/json");

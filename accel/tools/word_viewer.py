@@ -3,7 +3,7 @@ Word trials side by side, in a window you can step through: the synthetic sensor
 people's recordings of the same word. One row per sensor (S1-S5); one column for the synthetic, then
 one per person.
 
-    python accel/tools/word_viewer.py [--smooth HZ] [--tilt [PERSON]] [--session N] [--trial K] [--band LO HI] [--align] [--save PNG]
+    python accel/tools/word_viewer.py [--smooth HZ] [--tilt [PERSON]] [--shift shared|own] [--session N] [--trial K] [--band LO HI [--filter-synth]] [--align] [--frac F] [--save PNG]
 
 The synthetic is synth-batch.ts's output for the word (111 Hz like the recordings, gravity in, no noise,
 no bias) with the paths smoothed at --smooth Hz before they are differentiated (0: not smoothed; the
@@ -21,10 +21,29 @@ with it (--tilt-table, results/synth/male_tilt_<person>), a word not there made 
 <body>_smooth<HZ>_tilt_<person>/), and that person's column marked. With --tilt, buttons in the window
 switch between the shared fit and each person's.
 
-Each axis is shown in mg with its median taken off (gravity out), or band-passed (zero phase, the
-filter compare.py uses) with --band. x, y, z in red, green, blue. Each column shows its whole signal on its
-own clock, from the start of the file. Shaded: the synthetic's planned phones (labelled), a recording's
-speech span as compare.py finds it.
+--shift moves the sites as fitted to the recordings too (accel.md 14.8, 병진; implies --tilt): shared scales each
+site's own movement per head axis (sensors.ts SHIFT_SCALE, synth-batch --shift-scale 1: results/synth/male_tilt_scale),
+own adds the tilt's person's own extra movement (gyrofit/fit_shift12.py's articShift_<person>.json, synth-batch
+--shift-table: results/synth/male_tilt_<person>_shift), fitted on top of that person's own tilt, so it needs
+--tilt PERSON. A word not in such a folder is made into <body>_smooth<HZ>_tilt[_<person>]_scale or _shift/. The
+window's 병진 buttons switch between 원래 모델 (the engine's movement), 공용 병진 and 개인 병진.
+
+Each axis is shown in mg with its median taken off (gravity out), or filtered (zero phase, the Butterworth
+compare.py uses): --band LO HI band-passes, --band 0 HI only low-passes (after the median is taken off).
+The recordings only, unless --filter-synth (or the box in the window): the synthetic is drawn at the engine's
+own speed, not stretched onto a recording as compare.py does before it filters, so the same filter cuts more of it
+(at 0.3-2 Hz the synthetic "come" keeps 40 % of its RMS). x, y, z in red, green, blue. Each column shows its whole signal on its
+own clock, from the start of the file. Orange: the synthetic's planned phones (labelled; its title's 음소 is
+their length). Grey: the speech spans compare.py uses, the synthetic's (its title's 비교) and each
+recording's. A recording's: the RMS envelope of the 15 channels at 0.3-20 Hz over 100 ms, above
+floor + --frac x (peak - floor), the floor its 10th percentile; gaps under 0.3 s closed, the most energetic
+run kept. The synthetic's: the same envelope of its readings at its own timing (from its .kin.f32 paths, as
+compare.py reads them), from the first run above the threshold to the last (extent()); the mouth moves before
+the first phone and after the last, so it is longer than the phones (male_lip: 0.51 s against 0.40 s at 0.3).
+compare.py stretches the synthetic's span onto the recording's. The threshold is 0.2 by default, as the fits
+use since 2026-12-22 (gyrofit/paths.py FRAC, results/compare_lip_f0.2): compare.py's default 0.3, the fits'
+before (results/compare_lip), gives a median span of 1.05 s over the 3500 word trials, a quarter under 0.8 s,
+for words said in 1-2 s; 0.2 gives 1.6 s.
 
 Gravity alignment (--align, or the box in the window): each recording is turned, sensor by sensor, by the
 smallest rotation taking its median gravity direction onto the synthetic sensor's rest direction (the
@@ -33,8 +52,11 @@ synthetic column faces five boards, each set on the face at its own angle, so th
 the model and all six columns share its axes. It fixes 2 of the 3 rotations (not the turn about gravity).
 
 In the window: previous / next trial (also the left and right arrow keys), the session and trial boxes
-(Enter or "go"), "share y per row" (one y range across the six columns of a row), gravity alignment, and
-with --tilt whose tilt fit the synthetic uses (공용, or a person's own).
+(Enter or "go"), "share y per row" (one y range across the six columns of a row), gravity alignment,
+with --tilt whose tilt fit the synthetic uses (공용, or a person's own) and its movement (병진: 원래 모델, 공용 병진,
+개인 병진), and the filter shown (표시: 원신호,
+12 Hz low-pass, 0.3-20 Hz as compare.py compares, 0.3-12 Hz, 0.3-2 Hz as the tilt fit; --band's own if
+it is none of these), and whether the synthetic is filtered too.
 """
 from __future__ import annotations
 
@@ -48,6 +70,7 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+from scipy.signal import butter, sosfiltfilt
 
 TOOLS = Path(__file__).resolve().parent
 REPO = TOOLS.parents[1]
@@ -60,8 +83,30 @@ from matplotlib.widgets import Button, CheckButtons, TextBox  # noqa: E402
 
 FS = 111.0  # the recordings' rate, and the synthetic's
 AXIS_COLORS = ["#D1495B", "#2E9E5B", "#2F6FD0"]
-INK, INK2, SHADE = "#1B2430", "#5A6472", "#EEF0F3"
+INK, INK2 = "#1B2430", "#5A6472"
+USED = "#E2E6EB"  # compare.py's speech spans
+PHONES = ["#FDE3D3", "#FAD2B9"]  # the synthetic's planned phones, alternating (tints of SYNTH_COLOR)
 SYNTH_COLOR = "#F47230"
+# the window's 표시 buttons: None the median off only, (0, HI) a low-pass, (LO, HI) a band-pass (Hz)
+FILTERS = [None, (0.0, 12.0), (0.3, 20.0), (0.3, 12.0), (0.3, 2.0)]
+
+
+def lowpass(x: np.ndarray, fs: float, hi: float) -> np.ndarray:
+    """zero-phase Butterworth low-pass along time: compare.bandpass without its high-pass"""
+    sos = butter(2, min(hi, 0.45 * fs), btype="low", fs=fs, output="sos")
+    n = int(2 * fs)
+    flat = x.reshape(len(x), -1)
+    padded = np.concatenate([np.repeat(flat[:1], n, 0), flat, np.repeat(flat[-1:], n, 0)])
+    return sosfiltfilt(sos, padded, axis=0)[n:-n].reshape(x.shape)
+
+
+def filter_name(band: tuple[float, float] | None, short: bool = False) -> str:
+    if band is None:
+        return "원신호" if short else "축마다 중앙값을 뺀 값 (정지 중력 제외)"
+    lo, hi = band
+    if lo <= 0:
+        return f"{hi:g} Hz 저역" if short else f"{hi:g} Hz 저역통과 (중앙값을 뺀 뒤)"
+    return f"{lo:g}–{hi:g} Hz" if short else f"{lo:g}–{hi:g} Hz 대역통과"
 
 
 def word_lists(data: Path) -> dict[int, dict[int, dict[str, str]]]:
@@ -79,12 +124,15 @@ def word_lists(data: Path) -> dict[int, dict[int, dict[str, str]]]:
 
 
 class SynthSource:
-    """the synthetic readings of a word at one smoothing and tilt: from a matching synth-batch folder, else made
-    now. tilt: "" none, "shared" the boards' fitted ARTIC_TILT, else a person whose own fit (`table`) is used"""
+    """the synthetic readings of a word at one smoothing, tilt and movement: from a matching synth-batch folder,
+    else made now. tilt: "" none, "shared" the boards' fitted ARTIC_TILT, else a person whose own fit (`table`) is
+    used. shift: "" the engine's movement, "shared" SHIFT_SCALE's, "own" the tilt's person's (`shift_table`)"""
 
-    def __init__(self, root: Path, smooth: float, body: str, bun: str, tilt: str = "", table: Path | None = None):
+    def __init__(self, root: Path, smooth: float, body: str, bun: str, tilt: str = "", table: Path | None = None,
+                 shift: str = "", shift_table: Path | None = None):
         self.root, self.smooth, self.body, self.bun, self.tilt, self.table = root, smooth, body, bun, tilt, table
-        suffix = {"": "", "shared": "_tilt"}.get(tilt, f"_tilt_{tilt}")
+        self.shift, self.shift_table = shift, shift_table
+        suffix = {"": "", "shared": "_tilt"}.get(tilt, f"_tilt_{tilt}") + {"": "", "shared": "_scale", "own": "_shift"}[shift]
         self.cache = root / "viewer" / f"{body}_smooth{smooth:g}{suffix}"
         self.folders = [p.parent for p in sorted(root.glob("*/index.json")) + sorted(root.glob("viewer/*/index.json"))
                         if self._matches(p) and p.parent != self.cache]
@@ -99,7 +147,11 @@ class SynthSource:
         tilt = float(s.get("coupling", {}).get("articTilt", 0))  # outputs before ARTIC_TILT: none
         # one person's own tilt (synth-batch --tilt-table, male_tilt_<person>) is not the shared model, nor another's
         own = s.get("tiltTable", {}).get("subject") if "tiltTable" in s else None
+        # the movement: scaled as SHIFT_SCALE (synth-batch --shift-scale), a person's extra (--shift-table), or neither
+        scale = float(s.get("coupling", {}).get("shiftScale", 0))
+        moved = (s.get("shiftTable") or {}).get("subject")
         return (tilt == (1.0 if self.tilt else 0.0) and own == (None if self.tilt in ("", "shared") else self.tilt)
+                and scale == (1.0 if self.shift == "shared" else 0.0) and moved == (self.tilt if self.shift == "own" else None)
                 and s.get("body") == self.body and float(s.get("rate", 1)) == 1.0
                 and float(s.get("trajectorySmoothingHz", -1)) == self.smooth and float(sp.get("fs", 0)) == FS
                 and sp.get("noise") == 0 and sp.get("bias") == 0 and sp.get("gravity") is True)
@@ -130,6 +182,12 @@ class SynthSource:
                 if not (self.table and self.table.exists()):
                     raise RuntimeError(f"{self.tilt}'s tilt table {self.table} is missing: run accel/tools/gyrofit/fit_tilt12.py")
                 cmd += ["--tilt-table", str(self.table)]
+            if self.shift == "shared":
+                cmd += ["--shift-scale", "1"]
+            elif self.shift == "own":
+                if not (self.shift_table and self.shift_table.exists()):
+                    raise RuntimeError(f"{self.tilt}'s movement table {self.shift_table} is missing: run accel/tools/gyrofit/fit_shift12.py")
+                cmd += ["--shift-table", str(self.shift_table)]
             try:
                 r = subprocess.run(cmd, cwd=REPO, capture_output=True, text=True, encoding="utf-8", errors="replace")
             except FileNotFoundError:
@@ -153,6 +211,18 @@ class SynthSource:
         d = pd.read_csv(f / it["file"], keep_default_na=False)
         cols = [f"{s}_{a}_g" for s in C.SENSORS for a in C.AXES]
         return f, it, d["time_s"].to_numpy(float), d[cols].to_numpy(float).reshape(len(d), 5, 3), d["phone"].astype(str).to_numpy()
+
+
+def compare_span(folder: Path, word: str, item: dict, frac: float) -> tuple[float, float] | None:
+    """the synthetic's span as compare.py finds it (Rates.natural: its readings at its own timing from the
+    .kin.f32 paths, 0.3-20 Hz, from the first run above the threshold to the last, extent()), on the CSV's clock
+    (it starts at kinT0); None if the folder has no paths for it"""
+    syn = C.Synth(str(folder), FS)
+    if word not in syn:
+        return None
+    s0, s1 = C.extent(C.envelope(C.bandpass(syn.natural(word), FS, 0.3, 20.0), FS), FS, frac)
+    t0 = float(item.get("kinT0", 0.0))
+    return t0 + s0 / FS, t0 + s1 / FS
 
 
 def runs_of(labels: np.ndarray) -> list[tuple[int, int, str]]:
@@ -181,9 +251,13 @@ class Viewer:
             if not who:
                 sys.exit(f"--tilt {a.tilt}: no such person (the shared fit: --tilt alone; a person's: {', '.join(self.subjects)})")
             a.tilt = who[0]
-        self.tilt, self.srcs = a.tilt, {}
-        self.src = self._source(a.tilt)
+        if a.shift == "own" and a.tilt in ("", "shared"):
+            sys.exit(f"--shift own: a person's own movement was fitted on their own tilt: --tilt PERSON ({', '.join(self.subjects)})")
+        self.tilt, self.shift, self.srcs = a.tilt, a.shift, {}
+        self.src = self._source(a.tilt, a.shift)
         self.share_y, self.align = False, a.align
+        self.band = tuple(a.band) if a.band else None
+        self.filter_synth = a.filter_synth
         self.pos = self._find(a.session, a.trial)
         if self.pos is None:
             sys.exit(f"no session {a.session} trial {a.trial} (sessions {min(self.lists)}-{max(self.lists)})")
@@ -194,7 +268,7 @@ class Viewer:
                              "axes.grid": True, "grid.color": "#EEF0F2", "grid.linewidth": 0.6})
         ncol = 1 + len(self.subjects)
         self.fig = plt.figure(figsize=(3.1 * ncol + 1.0, 10.6))
-        bottom = 0.13 if interactive else 0.06
+        bottom = 0.165 if interactive else 0.06
         gs = self.fig.add_gridspec(5, ncol, left=0.075, right=0.99, top=0.885, bottom=bottom, hspace=0.28, wspace=0.2)
         self.axes = np.array([[self.fig.add_subplot(gs[r, c]) for c in range(ncol)] for r in range(5)])
         self.title = self.fig.text(0.01, 0.985, "", ha="left", va="top", fontsize=13, color=INK, fontweight="bold")
@@ -206,15 +280,19 @@ class Viewer:
         if interactive:
             self._controls()
 
-    def _source(self, tilt: str) -> SynthSource:
-        """the synthetic at this tilt (one per tilt, kept): a person's own fit is fit_tilt12.py's articTilt_<person>.json"""
-        if tilt not in self.srcs:
-            table = Path(self.a.synth_root).parent / "gyrofit" / f"articTilt_{tilt}.json" if tilt not in ("", "shared") else None
-            self.srcs[tilt] = SynthSource(Path(self.a.synth_root), self.a.smooth, self.a.body, self.a.bun, tilt, table)
-        return self.srcs[tilt]
+    def _source(self, tilt: str, shift: str) -> SynthSource:
+        """the synthetic at this tilt and movement (one each, kept): a person's own fits are fit_tilt12.py's
+        articTilt_<person>.json and fit_shift12.py's articShift_<person>.json"""
+        if (tilt, shift) not in self.srcs:
+            fits = Path(self.a.synth_root).parent / "gyrofit"
+            table = fits / f"articTilt_{tilt}.json" if tilt not in ("", "shared") else None
+            moved = fits / f"articShift_{tilt}.json" if shift == "own" else None
+            self.srcs[tilt, shift] = SynthSource(Path(self.a.synth_root), self.a.smooth, self.a.body, self.a.bun, tilt, table, shift, moved)
+        return self.srcs[tilt, shift]
 
     def _tilt_name(self) -> str:
-        return {"": "", "shared": "기울기 보정 공용"}.get(self.tilt, f"기울기 보정 {self.tilt} 본인")
+        return ({"": "", "shared": "기울기 보정 공용"}.get(self.tilt, f"기울기 보정 {self.tilt} 본인")
+                + {"": "", "shared": " · 공용 병진", "own": " · 개인 병진"}[self.shift])
 
     # ------------------------------------------------------------------ navigation
 
@@ -260,7 +338,28 @@ class Viewer:
                            color="#F3F4F6", hovercolor="#E2E6EA")
                 b.on_clicked(lambda _, t=t: self.set_tilt(t))
                 self.b_tilt[t] = b
-            self._mark_tilt()
+            self._mark(self.b_tilt, self.tilt)
+            # the sites' movement, a row above: the engine's, scaled as fitted for all, or the tilt's person's own
+            f.text(0.742, 0.0985, "병진", ha="left", va="center", fontsize=9.5, color=INK)
+            self.b_shift = {}
+            for j, (sh, name) in enumerate((("", "원래 모델"), ("shared", "공용 병진"), ("own", "개인 병진"))):
+                b = Button(f.add_axes([0.775 + 0.0722 * j, 0.079, 0.0682, 0.039]), name, color="#F3F4F6", hovercolor="#E2E6EA")
+                b.on_clicked(lambda _, sh=sh: self.set_shift(sh))
+                self.b_shift[sh] = b
+            self._mark(self.b_shift, self.shift)
+        # the filter shown, a row above: the presets, and --band's own if it is none of them
+        bands = FILTERS if self.band in FILTERS else [FILTERS[0], self.band, *FILTERS[1:]]
+        f.text(0.075, 0.0985, "표시", ha="left", va="center", fontsize=9.5, color=INK)
+        self.b_band = {}
+        for j, band in enumerate(bands):
+            b = Button(f.add_axes([0.105 + 0.075 * j, 0.079, 0.07, 0.039]), filter_name(band, short=True),
+                       color="#F3F4F6", hovercolor="#E2E6EA")
+            b.on_clicked(lambda _, band=band: self.set_band(band))
+            self.b_band[band] = b
+        self._mark(self.b_band, self.band)
+        self.syn_box = CheckButtons(f.add_axes([0.115 + 0.075 * len(bands), 0.072, 0.11, 0.053], frameon=False),
+                                    ["합성에도 적용"], [self.filter_synth])
+        self.syn_box.on_clicked(self._filter_synth)
         self.b_prev.on_clicked(lambda _: self.step(-1))
         self.b_next.on_clicked(lambda _: self.step(1))
         self.b_go.on_clicked(self.go)
@@ -273,15 +372,43 @@ class Viewer:
         """the synthetic with another tilt fit (the same trial)"""
         if tilt == self.tilt:
             return
-        self.tilt, self.src = tilt, self._source(tilt)
-        self._mark_tilt()
+        if tilt == "shared" and self.shift == "own":  # a person's own movement goes with their own tilt
+            self.shift = ""
+            self._mark(self.b_shift, self.shift)
+        self.tilt, self.src = tilt, self._source(tilt, self.shift)
+        self._mark(self.b_tilt, self.tilt)
         self.draw()
 
-    def _mark_tilt(self) -> None:
-        for t, b in self.b_tilt.items():  # the shown fit's button in the accent
-            b.color = "#FDE6DA" if t == self.tilt else "#F3F4F6"
+    def set_shift(self, shift: str) -> None:
+        """the synthetic with another movement of the sites (the same trial and tilt)"""
+        if shift == self.shift:
+            return
+        if shift == "own" and self.tilt in ("", "shared"):
+            self._say("개인 병진은 그 사람의 기울기 위에 맞춘 값입니다: 기울기에서 사람을 먼저 고르세요", "#C0392B")
+            return
+        self.shift, self.src = shift, self._source(self.tilt, shift)
+        self._mark(self.b_shift, self.shift)
+        self.draw()
+
+    def set_band(self, band: tuple[float, float] | None) -> None:
+        """show the same trial through another filter"""
+        if band == self.band:
+            return
+        self.band = band
+        self._mark(self.b_band, self.band)
+        self._render()
+
+    def _filter_synth(self, _label: str) -> None:
+        self.filter_synth = self.syn_box.get_status()[0]
+        if self.band:
+            self._render()
+
+    @staticmethod
+    def _mark(buttons: dict, on) -> None:
+        for k, b in buttons.items():  # the shown one's button in the accent
+            b.color = "#FDE6DA" if k == on else "#F3F4F6"
             b.ax.set_facecolor(b.color)
-            b.label.set_fontweight("bold" if t == self.tilt else "normal")
+            b.label.set_fontweight("bold" if k == on else "normal")
 
     def _toggle(self, label: str) -> None:
         share_y, align = self.checks.get_status()
@@ -312,11 +439,14 @@ class Viewer:
 
     # ------------------------------------------------------------------ drawing
 
-    def _shown(self, x: np.ndarray) -> np.ndarray:
-        """[n, 5, 3] in mg: the median off, or band-passed"""
-        if self.a.band:
-            return 1000 * C.bandpass(x, FS, self.a.band[0], self.a.band[1])
-        return 1000 * (x - np.median(x, axis=0))
+    def _shown(self, x: np.ndarray, synth: bool = False) -> np.ndarray:
+        """[n, 5, 3] in mg: the median off, then low-passed if the filter is (0, HI); or band-passed. The synthetic
+        only with filter_synth"""
+        band = self.band if (self.filter_synth or not synth) else None
+        if band and band[0] > 0:
+            return 1000 * C.bandpass(x, FS, *band)
+        x = x - np.median(x, axis=0)
+        return 1000 * (lowpass(x, FS, band[1]) if band else x)
 
     def draw(self) -> None:
         """load the trial (the synthetic, made if need be, and each person's recording), then render it"""
@@ -335,8 +465,12 @@ class Viewer:
             f, it, ts, x, phones = self.src.get(row, lambda w: self._say(f"\"{w}\" 합성 중 (평활 {self.a.smooth:g} Hz{tilt})…", now=True))
             self._say("")
             spans = [(ts[i0], ts[min(i1, len(ts) - 1)], p) for i0, i1, p in runs_of(phones)]
+            used = compare_span(f, row["Content"], it, self.a.frac)
+            if used:
+                spans.append((*used, None))
             name = f"합성 ({self._tilt_name()})" if self.tilt else "합성"
-            cols.append((f"{name} · 발화 {it['speechEnd'] - it['speechStart']:.2f} s", ts, x, spans))
+            cmp = f" · 비교 {used[1] - used[0]:.2f} s" if used else ""
+            cols.append((f"{name} · 음소 {it['speechEnd'] - it['speechStart']:.2f} s{cmp}", ts, x, spans))
             where = Path(os.path.relpath(f, self.a.synth_root)).as_posix()
             transcription = it["transcription"]
         except RuntimeError as e:
@@ -351,14 +485,15 @@ class Viewer:
                 continue
             x = C.load_measured(str(p))
             env = C.envelope(C.bandpass(x, FS, 0.3, 20.0), FS)
-            m0, m1, _, _ = C.span(env, FS, 0.3, 0.3)
+            m0, m1, _, _ = C.span(env, FS, self.a.frac, 0.3)
             mark = " · 이 사람 계수" if subj == self.tilt else ""
-            cols.append((f"{subj} · 발화 {(m1 - m0) / FS:.2f} s{mark}", np.arange(len(x)) / FS, x, [(m0 / FS, m1 / FS, "")]))
+            cols.append((f"{subj} · 발화 {(m1 - m0) / FS:.2f} s{mark}", np.arange(len(x)) / FS, x, [(m0 / FS, m1 / FS, None)]))
         self.loaded = cols
         self.title.set_text(f"세션 {s} · trial {k}   \"{word}\"   /{transcription}/")
         self.where = where
         print(f"session {s} trial {k}: {word} /{transcription}/  synth {where}"
-              + {"": "", "shared": " (shared tilt)"}.get(self.tilt, f" ({self.tilt}'s own tilt)"))
+              + {"": "", "shared": " (shared tilt"}.get(self.tilt, f" ({self.tilt}'s own tilt")
+              + {"": "", "shared": ", shared movement scale", "own": f", {self.tilt}'s own movement"}[self.shift] + (")" if self.tilt else ""))
         self._render()
 
     def _aligned(self) -> tuple[list, list]:
@@ -380,7 +515,8 @@ class Viewer:
 
     def _render(self) -> None:
         xs, turns = self._aligned()
-        self.cols = [(title, t, None if x is None else self._shown(x), spans) for (title, t, _, spans), x in zip(self.loaded, xs)]
+        self.cols = [(title, t, None if x is None else self._shown(x, synth=ci == 0), spans)
+                     for ci, ((title, t, _, spans), x) in enumerate(zip(self.loaded, xs))]
         sites = self._sites()
         self.phone_labels = []
         for r in range(5):
@@ -392,7 +528,10 @@ class Viewer:
                     ax.text(0.5, 0.5, "없음", transform=ax.transAxes, ha="center", va="center", color=INK2)
                 else:
                     for i, (a0, a1, lab) in enumerate(spans):
-                        ax.axvspan(a0, a1, color=SHADE if (i % 2 == 0 or not lab) else "#E2E6EB", lw=0, zorder=0)
+                        if lab is None:  # compare.py's span, grey, under the synthetic's phones
+                            ax.axvspan(a0, a1, color=USED, lw=0, zorder=0)
+                            continue
+                        ax.axvspan(a0, a1, color=PHONES[i % 2], lw=0, zorder=0.5)
                         if lab and r == 0:
                             self.phone_labels.append(ax.text((a0 + a1) / 2, 1.0, lab, transform=ax.get_xaxis_transform(),
                                                              ha="center", va="bottom", fontsize=9, color=INK))
@@ -414,10 +553,12 @@ class Viewer:
         self._limits()
 
         smooth = f"평활 {self.a.smooth:g} Hz" if self.a.smooth > 0 else "평활 없음"
-        shown = f"{self.a.band[0]:g}–{self.a.band[1]:g} Hz 대역통과" if self.a.band else "축마다 중앙값을 뺀 값 (정지 중력 제외)"
+        shown = filter_name(self.band)
+        if self.band:
+            shown += ", 합성에도" if self.filter_synth else ", 실측만 (합성은 중앙값만 뺌)"
         align = " · 중력 정렬: 실측을 센서마다 모델의 정지 중력 방향으로 회전" if self.align else ""
         self.sub.set_text(f"합성: {smooth} ({self.where}), 111 Hz, 잡음 없음 · 표시: {shown}{align} · "
-                          "회색: 합성은 계획된 음소, 실측은 찾은 발화 구간")
+                          f"회색: compare.py가 쓰는 발화 구간 (임계값 {self.a.frac:g}) · 주황: 합성의 계획된 음소")
         self.fig.canvas.draw_idle()
 
     def _sites(self) -> list[str]:
@@ -456,10 +597,20 @@ def main() -> None:
     p.add_argument("--tilt", nargs="?", const="shared", default="", metavar="PERSON",
                    help="the model with the boards' fitted tilt (ARTIC_TILT, accel.md 14.8): results/synth/male_tilt; "
                         "--tilt PERSON: that person's own fit (results/synth/male_tilt_<PERSON>). The window switches between them")
+    p.add_argument("--shift", choices=["shared", "own"], default="",
+                   help="the sites' movement as fitted (accel.md 14.8; implies --tilt): shared, each site's own movement scaled "
+                        "per head axis (SHIFT_SCALE); own, the --tilt PERSON's own extra movement. The window's 병진 buttons switch")
     p.add_argument("--session", type=int, default=1)
     p.add_argument("--trial", type=int, default=1, help="the trial (the list's Number, the recording's word<k>.mat)")
-    p.add_argument("--band", nargs=2, type=float, metavar=("LO", "HI"), help="band-pass both (Hz) instead of taking the median off")
+    p.add_argument("--band", nargs=2, type=float, metavar=("LO", "HI"),
+                   help="filter the recordings (Hz) instead of only taking the median off: LO HI band-pass, 0 HI low-pass "
+                        "(the window's 표시 buttons switch the filter)")
+    p.add_argument("--filter-synth", action="store_true",
+                   help="filter the synthetic too (at the engine's speed, so it cuts more than compare.py's filter does)")
     p.add_argument("--align", action="store_true", help="start with gravity alignment on (each recording turned onto the model's axes)")
+    p.add_argument("--frac", type=float, default=0.2,
+                   help="the recordings' shaded speech span: compare.py's threshold, between the trial's floor (0) and peak (1). "
+                        "Default 0.2, as the fits (median span 1.6 s over the 3500 word trials); compare.py's default and the fits before: 0.3 (1.05 s)")
     p.add_argument("--data", default=str(ws / "data" / "hybrid_accel_5ch_emg_6ch"), help="the recordings' folder (word/ in it)")
     p.add_argument("--synth-root", default=str(ws / "results" / "synth"), help="where synth-batch.ts's folders are")
     p.add_argument("--body", default="male", choices=["male", "female", "child"])
@@ -467,6 +618,8 @@ def main() -> None:
     p.add_argument("--save", metavar="PNG", help="draw --session/--trial to this file instead of opening a window")
     p.add_argument("--backend", default="TkAgg", help="matplotlib's window backend")
     a = p.parse_args()
+    if a.shift and not a.tilt:
+        a.tilt = "shared"
     if a.smooth is None:
         a.smooth = 12.0 if a.tilt else 0.0
     sys.stdout.reconfigure(encoding="utf-8")
@@ -475,11 +628,14 @@ def main() -> None:
         sys.exit(f"no recordings in {a.data} (--data)")
     if a.smooth < 0:
         sys.exit("--smooth: 0 or more")
+    if a.band and not 0 <= a.band[0] < a.band[1]:
+        sys.exit("--band LO HI: 0 <= LO < HI (LO 0: a low-pass)")
     if not a.save:
         plt.switch_backend(a.backend)
     v = Viewer(a, interactive=not a.save)
     rel = lambda f: Path(os.path.relpath(f, a.synth_root)).as_posix()  # noqa: E731
-    tilt = {"": "", "shared": " with the fitted tilt"}.get(a.tilt, f" with {a.tilt}'s own fitted tilt")
+    tilt = ({"": "", "shared": " with the fitted tilt"}.get(a.tilt, f" with {a.tilt}'s own fitted tilt")
+            + {"": "", "shared": " and movement scale", "own": " and own movement"}[a.shift])
     print(f"synthetic{tilt} at smoothing {a.smooth:g} Hz from: " + (", ".join(rel(f) for f in v.src.folders) or "none yet")
           + f"; words not there are made in {rel(v.src.cache)}")
     v.draw()

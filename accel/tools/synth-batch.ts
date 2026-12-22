@@ -4,13 +4,17 @@
  * files); each distinct Content is said once, through the same pipeline as the /accel/ page.
  *
  *   bun accel/tools/synth-batch.ts --list <csv> [--list <csv> …] --out <dir>
- *       [--body male|female|child] [--fs 111] [--rate 1] [--smooth 12] [--artic-tilt 1] [--tilt-table <json>] [--force]
+ *       [--body male|female|child] [--fs 111] [--rate 1] [--smooth 12] [--artic-tilt 1] [--tilt-table <json>] [--shift-scale 0] [--shift-table <json>] [--force]
  *
  * --artic-tilt scales the boards' fitted tilt with the 12 articulators (sensors.ts ARTIC_TILT,
  * `coupling.articTilt`; 0: the model without it). index.json's settings.coupling records it.
  * --tilt-table replaces ARTIC_TILT with another table of the same form, e.g. one participant's own
  * fit (<results>/gyrofit/articTilt_<person>.json, fit_tilt12.py); settings.tiltTable records its
  * file, its subject and its gains (absent: ARTIC_TILT).
+ * --shift-scale scales each site's own movement per head axis as fitted (sensors.ts SHIFT_SCALE,
+ * `coupling.shiftScale`; 0, the default: as the engine moves it, 1: as fitted). --shift-table adds one
+ * participant's fitted extra movement (<results>/gyrofit/articShift_<person>.json, fit_shift12.py; fitted on
+ * top of their own tilt, so with --tilt-table articTilt_<person>.json); settings.shiftTable records it.
  *
  * A list's `English` column, where it has ARPAbet phones ("ae n d"), says how a word was said: the
  * dictionary's entry for the word is replaced by those phones (its stress pattern kept where the
@@ -34,9 +38,9 @@ import { initChimera } from "../../src/wasm/chimera.ts";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
 
-function args(): { lists: string[]; out: string; body: string; fs: number; rate: number; smooth: number; articTilt: number; tiltTable: string; force: boolean } {
+function args(): { lists: string[]; out: string; body: string; fs: number; rate: number; smooth: number; articTilt: number; tiltTable: string; shiftScale: number; shiftTable: string; force: boolean } {
   const a = process.argv.slice(2);
-  const o = { lists: [] as string[], out: "", body: "male", fs: 111, rate: 1, smooth: 12, articTilt: 1, tiltTable: "", force: false };
+  const o = { lists: [] as string[], out: "", body: "male", fs: 111, rate: 1, smooth: 12, articTilt: 1, tiltTable: "", shiftScale: 0, shiftTable: "", force: false };
   for (let i = 0; i < a.length; i++) {
     const v = a[i + 1];
     switch (a[i]) {
@@ -48,11 +52,13 @@ function args(): { lists: string[]; out: string; body: string; fs: number; rate:
       case "--smooth": o.smooth = Number(v); i++; break;
       case "--artic-tilt": o.articTilt = Number(v); i++; break;
       case "--tilt-table": o.tiltTable = v; i++; break;
+      case "--shift-scale": o.shiftScale = Number(v); i++; break;
+      case "--shift-table": o.shiftTable = v; i++; break;
       case "--force": o.force = true; break;
       default: throw new Error(`unknown argument ${a[i]}`);
     }
   }
-  if (!o.lists.length || !o.out) throw new Error("usage: --list <csv> [--list …] --out <dir> [--body male] [--fs 111] [--rate 1] [--smooth 12] [--artic-tilt 1] [--tilt-table <json>] [--force]");
+  if (!o.lists.length || !o.out) throw new Error("usage: --list <csv> [--list …] --out <dir> [--body male] [--fs 111] [--rate 1] [--smooth 12] [--artic-tilt 1] [--tilt-table <json>] [--shift-scale 0] [--shift-table <json>] [--force]");
   return o;
 }
 
@@ -136,6 +142,15 @@ if (tiltTable) {
         if (typeof tiltTable.sensors?.[id]?.[ax]?.[k] !== "number") throw new Error(`--tilt-table: no ${id} ${ax} ${k}`);
   rig.tiltTable = tiltTable.sensors;
 }
+rig.coupling.shiftScale = o.shiftScale;
+const shiftTable = o.shiftTable ? JSON.parse(readFileSync(resolve(o.shiftTable), "utf8")) : null;
+if (shiftTable) {
+  for (const id of ["S1", "S2", "S3", "S4", "S5"])
+    for (const ax of ["x", "y", "z"])
+      for (const k of S.TILT_ARTICS)
+        if (typeof shiftTable.sensors?.[id]?.[ax]?.[k] !== "number") throw new Error(`--shift-table: no ${id} ${ax} ${k}`);
+  rig.shiftTable = shiftTable.sensors;
+}
 const pv = head.pivot(model);
 const spec = { ...S.DEFAULT_SPEC, fs: o.fs, cutoff: 0.45 * o.fs, noise: 0, bias: 0, gravity: true };
 
@@ -154,6 +169,8 @@ index.settings = {
   sensor: spec,
   coupling: rig.coupling,
   ...(tiltTable ? { tiltTable: { file: resolve(o.tiltTable), subject: tiltTable.subject ?? null, sensors: tiltTable.sensors } } : {}),
+  ...(o.shiftScale ? { shiftScale: S.SHIFT_SCALE } : {}),
+  ...(shiftTable ? { shiftTable: { file: resolve(o.shiftTable), subject: shiftTable.subject ?? null, sensors: shiftTable.sensors } } : {}),
   labelledPronunciations: dict.changed,
   columns: "time_s, phone, then <site>_<axis>_g for S1…S5 and REF, each axis x, y, z",
   kinematics: "<slug>.kin.f32: float32 LE, frames × sites (S1…S5, REF) × [x, y, z (m, head frame), turn (rad, about the head's lateral axis z), twist (rad, about the site's rest X axis), roll (rad, about the head's forward axis x)]; a sensor's axes at a frame are its rest axes twisted about their X, then turned about z, then rolled about x",

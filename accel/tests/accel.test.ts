@@ -226,6 +226,68 @@ describe("readings", () => {
     }
   });
 
+  test("shiftScale scales sensors 1–5's own movement from rest per head axis as SHIFT_SCALE says, and 0 leaves it", () => {
+    const { rig } = rigFor();
+    const N = M.E.NEUTRAL, K = M.S.SHIFT_SCALE;
+    const moved = { ...N, jaw: N.jaw + 0.4, lipProt: N.lipProt + 0.3, lipWidth: N.lipWidth + 0.2, tbY: N.tbY + 0.5 };
+    const at = (w: number) => {
+      rig.coupling.shiftScale = w;
+      const pos = new Float64Array(18), ang = new Float64Array(6);
+      rig.pose(moved, pos, ang);
+      return { pos, ang };
+    };
+    expect(rig.coupling.shiftScale).toBe(0);
+    const p0 = at(0), p1 = at(1), ph = at(0.5);
+    rig.sites.forEach((site, s) => {
+      const k = K[site.id as keyof typeof K];
+      (["x", "y", "z"] as const).forEach((ax, c) => {
+        const own = p0.pos[3 * s + c] - site.rest[c];
+        expect(p1.pos[3 * s + c] - site.rest[c]).toBeCloseTo(k ? k[ax] * own : own, 12);
+        expect(ph.pos[3 * s + c] - site.rest[c]).toBeCloseTo(k ? (1 + 0.5 * (k[ax] - 1)) * own : own, 12);
+      });
+      expect(p1.ang[s]).toBe(p0.ang[s]);
+    });
+    // the jaw moves sensors 3 and 4 up and down, and the fit keeps little of it
+    for (const s of [2, 3]) expect(Math.abs(p0.pos[3 * s + 1] - rig.sites[s].rest[1])).toBeGreaterThan(0.05);
+  });
+
+  test("shiftTable adds one person's extra movement, mm per unit from NEUTRAL along the head's axes (synth-batch --shift-table)", () => {
+    const { rig } = rigFor();
+    const N = M.E.NEUTRAL;
+    const zero = () => Object.fromEntries(M.S.TILT_ARTICS.map((k) => [k, 0])) as Record<(typeof M.S.TILT_ARTICS)[number], number>;
+    const table = Object.fromEntries(["S1", "S2", "S3", "S4", "S5"].map((id) => [id, { x: zero(), y: zero(), z: zero() }])) as unknown as Record<
+      "S1" | "S2" | "S3" | "S4" | "S5",
+      { x: Record<string, number>; y: Record<string, number>; z: Record<string, number> }
+    >;
+    table.S3.y.jaw = 2;
+    table.S5.x.tbX = -1;
+    table.S2.z.lipWidth = 3;
+    const moved = { ...N, jaw: N.jaw + 0.4, tbX: N.tbX + 0.5, lipWidth: N.lipWidth + 0.2 };
+    const pos0 = new Float64Array(18), pos = new Float64Array(18), ang = new Float64Array(6);
+    rig.pose(moved, pos0, ang);
+    rig.shiftTable = table as unknown as typeof rig.shiftTable;
+    rig.pose(moved, pos, ang);
+    const want = new Float64Array(18);
+    want[3 * 2 + 1] = 0.1 * 2 * 0.4;
+    want[3 * 4] = 0.1 * -1 * 0.5;
+    want[3 * 1 + 2] = 0.1 * 3 * 0.2;
+    for (let i = 0; i < 18; i++) expect(pos[i] - pos0[i]).toBeCloseTo(want[i], 12);
+    // at NEUTRAL the extra movement is nothing
+    rig.pose({ ...N }, pos, ang);
+    rig.shiftTable = null;
+    rig.pose({ ...N }, pos0, ang);
+    for (let i = 0; i < 18; i++) expect(pos[i]).toBeCloseTo(pos0[i], 12);
+  });
+
+  test("SHIFT_SCALE has every axis of every sensor, ARTIC_SHIFT_PEOPLE every gain of every person", () => {
+    const K = M.S.SHIFT_SCALE, P = M.S.ARTIC_SHIFT_PEOPLE;
+    for (const id of ["S1", "S2", "S3", "S4", "S5"] as const) for (const ax of ["x", "y", "z"] as const) expect(Number.isFinite(K[id][ax])).toBe(true);
+    expect(Object.keys(P).sort()).toEqual(["HHJ", "JJH", "LJSA", "LTG", "SMC"]);
+    for (const own of Object.values(P))
+      for (const id of ["S1", "S2", "S3", "S4", "S5"] as const)
+        for (const ax of ["x", "y", "z"] as const) for (const a of M.S.TILT_ARTICS) expect(Number.isFinite(own[id][ax][a])).toBe(true);
+  });
+
   test("the mandible sensor's acceleration is the jaw's rotation's", () => {
     const { rig, head, model } = rigFor();
     const fs = 750, f = 3, A = 0.5, J0 = 0.8;

@@ -1,6 +1,6 @@
 """Per word trial: the measured accelerometer (g; one-sample read glitches replaced by the 5-sample
 median) and all 17 engine articulators on the measured clock (compare.py's re-timing: span on span,
-then the fitted scale and shift of the current model's comparison, results/compare_lip/trials.csv),
+then the fitted scale and shift of the current model's comparison, paths.TRIALS, at paths.FRAC),
 with the speech window +- 0.4 s. Caches prep_artic.npz for artic_accel.py (docs/accel.md 14.7).
 RATES=0.8,...: each word's articulators from the rate it took (paths.py) -> prep_artic_rates.npz."""
 import json, os
@@ -8,7 +8,7 @@ import numpy as np
 import pandas as pd
 from scipy.signal import medfilt
 
-from paths import RESULTS, CACHE, ARTICS, SYNTHS, TRIALS, TAG  # noqa: E402  (puts accel/tools on the path)
+from paths import RESULTS, CACHE, ARTICS, SYNTHS, TRIALS, TAG, FRAC  # noqa: E402  (puts accel/tools on the path)
 import compare as C  # noqa: E402
 
 FS = 111.0
@@ -20,7 +20,7 @@ meta, acc, lens = z["meta"], z["acc"], z["lens"]
 offs = np.r_[0, np.cumsum(lens)]
 tri = pd.read_csv(TRIALS)
 tri = tri[tri.kind == "word"].drop_duplicates(["subject", "session", "number"]).set_index(["subject", "session", "number"])
-syn = C.Rates([f"{RESULTS}/synth/{s}" for s in SYNTHS], FS, (0.3, 20.0), 0.3, 0.3)
+syn = C.Rates([f"{RESULTS}/synth/{s}" for s in SYNTHS], FS, (0.3, 20.0), FRAC, 0.3)
 ais = {r: json.load(open(os.path.join(d, "index.json"), encoding="utf-8")) for r, d in ARTICS.items()}
 keys = ais[1.0]["keys"]
 assert all(a["keys"] == keys for a in ais.values())

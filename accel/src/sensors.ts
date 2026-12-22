@@ -29,7 +29,10 @@
  *    movement (`sub*` gains). Treat its signal as a placeholder model;
  *  - on top of all that, 1–5 tilt with all 12 of the mouth's articulators as the recordings'
  *    accelerometers say (`ARTIC_TILT`, scaled by `articTilt`): a correction fitted to data, not
- *    anatomy, for what the rules above leave out.
+ *    anatomy, for what the rules above leave out;
+ *  - optionally (off by default), each site's own movement scaled per head axis (`SHIFT_SCALE`,
+ *    `shiftScale`) or one participant's fitted extra movement with the 12 articulators
+ *    (`ARTIC_SHIFT_PEOPLE`, `SensorRig.shiftTable`): fitted to the recordings, accel/docs/accel.md §14.8.
  */
 import type { HumanArtic, HumanFrame } from "../../src/wasm/types.ts";
 import type { VoiceModel } from "../../src/ui/analysis.ts";
@@ -39,6 +42,8 @@ import { buildProfile, jawAngle } from "../../src/ui/render/profile.ts";
 import { NEUTRAL } from "../../src/wasm/engine.ts";
 import TILT_FIT from "./articTilt.generated.json";
 import TILT_PEOPLE from "./articTiltPeople.generated.json";
+import SHIFT_FIT from "./shiftScale.generated.json";
+import SHIFT_PEOPLE from "./articShiftPeople.generated.json";
 
 export type V3 = [number, number, number];
 /** standard gravity, m/s² */
@@ -72,9 +77,12 @@ export interface Coupling {
   lipTilt: number;
   /** share of the fitted tilt of sensors 1–5 with all 12 articulators (`ARTIC_TILT`): 1 as fitted, 0 none */
   articTilt: number;
+  /** share of the fitted scaling of sensors 1–5's own movement per head axis (`SHIFT_SCALE`): 0 the
+   * engine's movement as it is (the default), 1 as fitted */
+  shiftScale: number;
 }
 
-export const DEFAULT_COUPLING: Readonly<Coupling> = { corner: 0.6, subJaw: 0.6, subTongueY: 0.25, subTongueX: 0.15, subHyoid: 0.5, lipTilt: 1, articTilt: 1 };
+export const DEFAULT_COUPLING: Readonly<Coupling> = { corner: 0.6, subJaw: 0.6, subTongueY: 0.25, subTongueX: 0.15, subHyoid: 0.5, lipTilt: 1, articTilt: 1, shiftScale: 0 };
 
 /** a rotation as a sum of terms: `jaw` a share of the jaw's rotation φ, the lips' in degrees per unit from rest */
 export interface TiltGains {
@@ -124,9 +132,10 @@ export interface ArticTilt {
  * accelerometers' 0.3–2 Hz band (the boards' tilt; 2 500 word trials, sessions 1–5) by
  * accel/tools/gyrofit/fit_tilt12.py, which writes articTilt.generated.json (regenerate, never
  * edit). Rotation about the head's vertical axis does not move a still board's gravity reading and
- * is not fitted. R² of the measured tilt on 100 words left out of the fit, the model before → with
- * it: S1 31.8 → 41.6 %, S2 −3.5 → 12.5 %, S3 2.1 → 16.8 %, S4 −35.0 → 16.3 %, S5 11.6 → 23.7 %;
- * fitted without the participant scored too: 38.7, 3.5, 7.7, 8.2, 19.5 %. accel/docs/accel.md §14.8.
+ * is not fitted. Timed by the speech spans at threshold 0.2 (since 2026-12-22; gyrofit/paths.py FRAC).
+ * R² of the measured tilt on 100 words left out of the fit, the model before → with it: S1 31.7 →
+ * 40.9 %, S2 −3.7 → 14.0 %, S3 1.5 → 15.8 %, S4 −39.2 → 15.3 %, S5 12.1 → 20.4 %; fitted without the
+ * participant scored too: 38.2, 5.3, 7.1, 6.7, 16.3 %. accel/docs/accel.md §14.8.
  */
 export const ARTIC_TILT: TiltTable = TILT_FIT.sensors;
 
@@ -138,9 +147,45 @@ export type TiltTable = Readonly<Record<"S1" | "S2" | "S3" | "S4" | "S5", ArticT
  * 1–5 only (fit_tilt12.py, articTiltPeople.generated.json: regenerate, never edit), for a person's
  * recordings against their own tilt (`SensorRig.tiltTable`; synth-batch.ts --tilt-table). R² of the
  * measured tilt on the 100 new words, re-synthesized (tilt_person.py), mean of the five, shared → own:
- * S1 42.2 → 47.8 %, S2 11.6 → 27.6 %, S3 15.8 → 30.7 %, S4 15.1 → 29.7 %, S5 23.7 → 32.3 %.
+ * S1 41.0 → 46.8 %, S2 13.8 → 28.7 %, S3 15.4 → 27.9 %, S4 13.9 → 28.6 %, S5 20.6 → 28.5 %.
  */
 export const ARTIC_TILT_PEOPLE: Readonly<Record<string, TiltTable>> = TILT_PEOPLE.people;
+
+/** per head axis (x forward, y up, z lateral), how much of a site's own movement to keep */
+export type ShiftScale = Readonly<Record<"S1" | "S2" | "S3" | "S4" | "S5", Readonly<{ x: number; y: number; z: number }>>>;
+
+/**
+ * How much of the engine's own movement of each site the recordings' accelerometers keep, per head
+ * axis, on top of `ARTIC_TILT`: shared by the five participants, fitted to their 0.3–20 Hz band
+ * (2 500 word trials, sessions 1–5) by accel/tools/gyrofit/fit_shift12.py, which writes
+ * shiftScale.generated.json (regenerate, never edit). An axis the engine does not move a site along
+ * keeps 1. Mostly below 1, the up–down most (the engine's movements are faster than the measured,
+ * and the fit can only scale them). Applied as `coupling.shiftScale` says (0 by default). R² of the
+ * measured 0.3–20 Hz band on 100 words left out of the fit, re-synthesized (score_shift.py), mean of
+ * the 25 person × sensor cells: 3.5 → 14.4 % (0.3–2 Hz: 21.5 → 22.0 %). accel/docs/accel.md §14.8.
+ */
+export const SHIFT_SCALE: ShiftScale = SHIFT_FIT.sensors;
+
+/** a site's fitted extra movement: mm per unit change of each articulator from the engine's NEUTRAL, along the head's x, y, z */
+export interface ArticShift {
+  x: Readonly<Record<TiltArtic, number>>;
+  y: Readonly<Record<TiltArtic, number>>;
+  z: Readonly<Record<TiltArtic, number>>;
+}
+
+/** the sites' fitted extra movements, one per sensor */
+export type ShiftTable = Readonly<Record<"S1" | "S2" | "S3" | "S4" | "S5", ArticShift>>;
+
+/**
+ * Each participant's own extra movement of the sites beyond the engine's, with the 12 articulators
+ * (`SensorRig.shiftTable`; synth-batch.ts --shift-table): fitted on top of that person's own tilt
+ * (`ARTIC_TILT_PEOPLE`) to their word trials of sessions 1–5, 0.3–20 Hz, by fit_shift12.py
+ * (articShiftPeople.generated.json: regenerate, never edit). R² of the measured 0.3–20 Hz band on the
+ * 100 new words, re-synthesized (score_shift.py), mean of the 25 cells, the person's own tilt alone →
+ * with it: 9.9 → 22.8 % (fitted for all five instead, in the fit's linear model: 21.7 %).
+ * accel/docs/accel.md §14.8.
+ */
+export const ARTIC_SHIFT_PEOPLE: Readonly<Record<string, ShiftTable>> = SHIFT_PEOPLE.people;
 
 /** the upper lip's outline point sensor 1 rides on (index into HumanFrame.upperLip: 6 is the lips' edge, 11 under the nose) */
 const UL_U = 9;
@@ -228,6 +273,9 @@ export class SensorRig {
   /** the boards' fitted tilt (`ARTIC_TILT`, shared by the five participants); one participant's own
    * fit (`ARTIC_TILT_PEOPLE`, fit_tilt12.py's articTilt_<person>.json) to compare against it */
   tiltTable: TiltTable = ARTIC_TILT;
+  /** one participant's fitted extra movement of the sites (`ARTIC_SHIFT_PEOPLE`, fit_shift12.py's
+   * articShift_<person>.json), or none */
+  shiftTable: ShiftTable | null = null;
 
   constructor(
     readonly model: VoiceModel,
@@ -378,8 +426,28 @@ export class SensorRig {
       for (const n of TILT_ARTICS) v += g[n] * (a[n] - NEUTRAL[n]);
       return (cp.articTilt * v * Math.PI) / 180;
     };
+    // the fitted extra movement along one head axis with all 12 articulators (shiftTable), mm → cm
+    const extra = (g: ArticShift["x"]) => {
+      let v = 0;
+      for (const n of TILT_ARTICS) v += g[n] * (a[n] - NEUTRAL[n]);
+      return 0.1 * v;
+    };
     const put = (i: number, x: number, y: number, z: number, an: number, tw = 0) => {
-      const t = this.tiltTable[S[i].id as keyof typeof ARTIC_TILT];
+      const id = S[i].id as keyof typeof ARTIC_TILT;
+      const t = this.tiltTable[id];
+      // the site's own movement from rest scaled per head axis (SHIFT_SCALE, shiftScale of the way), then its extra
+      const sc = cp.shiftScale ? SHIFT_SCALE[id] : undefined, r = S[i].rest, w = cp.shiftScale;
+      if (sc) {
+        x = r[0] + (1 + w * (sc.x - 1)) * (x - r[0]);
+        y = r[1] + (1 + w * (sc.y - 1)) * (y - r[1]);
+        z = r[2] + (1 + w * (sc.z - 1)) * (z - r[2]);
+      }
+      const d = this.shiftTable?.[id];
+      if (d) {
+        x += extra(d.x);
+        y += extra(d.y);
+        z += extra(d.z);
+      }
       pos[3 * i] = x;
       pos[3 * i + 1] = y;
       pos[3 * i + 2] = z;

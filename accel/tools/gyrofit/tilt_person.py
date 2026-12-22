@@ -3,7 +3,7 @@
     python accel/tools/gyrofit/tilt_person.py                       # score every word trial, per-person figures
     python accel/tools/gyrofit/tilt_person.py --view [--subject LTG] [--session 6] [--number 1] [--band LO HI] [--save PNG]
 
-Three syntheses of every word, each on the recording's clock (compare_lip's timing) and turned onto the
+Three syntheses of every word, each on the recording's clock (paths.TRIALS's timing) and turned onto the
 recording's boards by the trial's gravity alignment R, as fit_tilt12.py does:
   before  results/synth/male_lip            the model without the fitted tilt
   shared  results/synth/male_tilt           + the tilt shared by the five people (articTilt.generated.json)
@@ -23,7 +23,7 @@ import argparse, json, os, sys
 import numpy as np
 import pandas as pd
 
-from paths import RESULTS, CACHE  # noqa: E402  (puts accel/tools on the path)
+from paths import RESULTS, CACHE, TRIALS, FRAC  # noqa: E402  (puts accel/tools on the path)
 import compare as C  # noqa: E402
 
 import matplotlib.pyplot as plt  # noqa: E402  (compare.py set the Agg backend; --view switches back)
@@ -71,7 +71,7 @@ class Trials:
         self.keys = list(z["keys"])
         self.offs = np.r_[0, np.cumsum(lens)]
         self.meta = np.load(os.path.join(CACHE, "meas.npz"), allow_pickle=True)["meta"]
-        tri = pd.read_csv(f"{RESULTS}/compare_lip/trials.csv")
+        tri = pd.read_csv(TRIALS)
         self.tri = tri[tri.kind == "word"].drop_duplicates(["subject", "session", "number"]).set_index(["subject", "session", "number"])
         self.people = sorted(set(self.subj))
         self.rates = {}
@@ -82,7 +82,7 @@ class Trials:
             folder = f"{RESULTS}/synth/{name}"
             if not os.path.exists(f"{folder}/index.json"):
                 sys.exit(f"no {folder}: synth-batch.ts --tilt-table <results>/gyrofit/articTilt_<person>.json --out {folder} (docs/accel.md 14.8)")
-            self.rates[name] = C.Rates([folder], FS, (0.3, 20.0), 0.3, 0.3)
+            self.rates[name] = C.Rates([folder], FS, (0.3, 20.0), FRAC, 0.3)
         return self.rates[name]
 
     def folder(self, model, person):

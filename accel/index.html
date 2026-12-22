@@ -123,6 +123,7 @@
           <label title="센서 1–3이 입술을 따라 기우는 정도. 실측 자이로에 맞춘 값이 1, 0이면 입술 회전 없음.">입술 회전 배율 <input id="lipTilt" type="number" value="1" min="0" max="3" step="0.1"></label>
           <label title="센서 1–5가 12개 조음값을 따라 기우는 보정. 실측 가속도에 맞춘 값이 1, 0이면 보정 없음.">조음 기울기 배율 <input id="articTilt" type="number" value="1" min="0" max="3" step="0.1"></label>
           <label title="조음 기울기 계수: 다섯 명이 함께 쓰는 공용 계수, 또는 한 사람의 실측(세션 1–5)만으로 맞춘 그 사람 본인 계수.">기울기 계수 <select id="tiltWho"><option value="">공용 (5명)</option></select></label>
+          <label title="센서 1–5가 피부와 함께 움직이는 양(병진)의 보정. 원래 모델: 엔진 그대로. 공용 병진: 다섯 명의 실측에 맞춘 축별 배율(엔진 움직임을 대부분 줄임). 개인 병진: 그 사람의 기울기 위에 맞춘 12개 조음값별 이동이라, 기울기 계수에서 사람을 먼저 고릅니다.">병진 보정 <select id="shiftWho"><option value="">원래 모델</option><option value="shared">공용 병진</option><option value="own" disabled>개인 병진</option></select></label>
         </fieldset>
         <fieldset>
           <legend>그래프 · 내보내기</legend>
