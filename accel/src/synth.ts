@@ -64,6 +64,23 @@ export async function textToPhrases(text: string, kind: TextKind, g2p: EnglishG2
   return g2p.toPhrases(text);
 }
 
+/**
+ * A plan said at `rate` < 1 with the movements between its phones slowed as much: the gestures' ramps
+ * and release holds lengthened by 1/rate. The engine's planner lengthens only the phones at rate < 1
+ * and shortens these only at rate > 1 (planner.rs `shorten_timing`), so its slow speech moves as fast
+ * and holds longer. Pitch and breath gestures keep theirs, as there. The articulators' own speed
+ * (their second-order dynamics, ~10–13 Hz) is kept: slowed too, the whole would be a linear stretch.
+ */
+export function slowRamps(plan: Plan, rate: number): Plan {
+  if (!(rate > 0 && rate < 1)) return plan;
+  const gestures = plan.gestures.map((g) =>
+    g.targets.f0 !== undefined || g.targets.breath !== undefined
+      ? g
+      : { ...g, rampIn: g.rampIn / rate, rampOut: g.rampOut / rate, ...(g.releaseHold !== undefined ? { releaseHold: g.releaseHold / rate } : {}) },
+  );
+  return { ...plan, gestures };
+}
+
 export function transcription(plan: Plan): string {
   return plan.segments.map((s) => s.ipa).join(" ");
 }

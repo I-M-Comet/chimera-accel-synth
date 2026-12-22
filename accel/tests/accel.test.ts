@@ -340,6 +340,39 @@ describe("readings", () => {
     // the forehead moves only with the head, which is still
     expect(Math.abs(peak(5))).toBeLessThan(1e-4);
   });
+
+  test("slow ramps slow the movements between phones of slow speech, pitch and breath kept", async () => {
+    const body = { female: 0, child: 0 };
+    const plan = M.E.planPhrases([{ segments: M.E.tokenizeIpa("ˈbɑbi ˈmama"), intonation: "statement", pause: 0.3 }], { body, t0: 0.2, rate: 0.5, f0: 112 });
+    const slow = M.Y.slowRamps(plan, 0.5);
+    expect(M.Y.slowRamps(plan, 1)).toBe(plan);
+    let artic = 0;
+    plan.gestures.forEach((g, i) => {
+      const s = slow.gestures[i];
+      expect([s.t0, s.t1]).toEqual([g.t0, g.t1]);
+      const kept = g.targets.f0 !== undefined || g.targets.breath !== undefined;
+      expect(s.rampIn).toBeCloseTo(kept ? g.rampIn : 2 * g.rampIn, 12);
+      expect(s.rampOut).toBeCloseTo(kept ? g.rampOut : 2 * g.rampOut, 12);
+      if (!kept) artic++;
+    });
+    expect(artic).toBeGreaterThan(3);
+    // the tongue body's fastest move (vowel to vowel) is slower, its travel about the same; the
+    // consonants' closures (strength 40 against a vowel's 1) switch the target as fast whatever the ramp
+    const tongue = async (p: typeof plan) => {
+      const tr = await M.Y.render(wasmModule, p, { body, f0: 112 });
+      let v = 0, lo = Infinity, hi = -Infinity;
+      for (let i = 1; i < tr.n; i++) {
+        const a = tr.artic[i * tr.nArtic + 2], b = tr.artic[(i - 1) * tr.nArtic + 2]; // tbY
+        v = Math.max(v, Math.abs(a - b) * tr.fs);
+        lo = Math.min(lo, a);
+        hi = Math.max(hi, a);
+      }
+      return { v, travel: hi - lo };
+    };
+    const [a, b] = [await tongue(plan), await tongue(slow)];
+    expect(b.v).toBeLessThan(0.85 * a.v);
+    expect(b.travel).toBeGreaterThan(0.8 * a.travel);
+  });
 });
 
 describe("export", () => {

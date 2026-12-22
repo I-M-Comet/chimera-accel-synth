@@ -4,7 +4,11 @@
  * files); each distinct Content is said once, through the same pipeline as the /accel/ page.
  *
  *   bun accel/tools/synth-batch.ts --list <csv> [--list <csv> …] --out <dir>
- *       [--body male|female|child] [--fs 111] [--rate 1] [--smooth 12] [--artic-tilt 1] [--tilt-table <json>] [--shift-scale 0] [--shift-table <json>] [--force]
+ *       [--body male|female|child] [--fs 111] [--rate 1] [--slow-ramps] [--smooth 12] [--artic-tilt 1] [--tilt-table <json>] [--shift-scale 0] [--shift-table <json>] [--force]
+ *
+ * --slow-ramps, with --rate < 1: the movements between phones slowed by the rate too (synth.ts slowRamps:
+ * the gestures' ramps and release holds × 1/rate; the engine lengthens only the phones). settings.slowRamps
+ * records it.
  *
  * --artic-tilt scales the boards' fitted tilt with the 12 articulators (sensors.ts ARTIC_TILT,
  * `coupling.articTilt`; 0: the model without it). index.json's settings.coupling records it.
@@ -38,9 +42,9 @@ import { initChimera } from "../../src/wasm/chimera.ts";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
 
-function args(): { lists: string[]; out: string; body: string; fs: number; rate: number; smooth: number; articTilt: number; tiltTable: string; shiftScale: number; shiftTable: string; force: boolean } {
+function args(): { lists: string[]; out: string; body: string; fs: number; rate: number; slowRamps: boolean; smooth: number; articTilt: number; tiltTable: string; shiftScale: number; shiftTable: string; force: boolean } {
   const a = process.argv.slice(2);
-  const o = { lists: [] as string[], out: "", body: "male", fs: 111, rate: 1, smooth: 12, articTilt: 1, tiltTable: "", shiftScale: 0, shiftTable: "", force: false };
+  const o = { lists: [] as string[], out: "", body: "male", fs: 111, rate: 1, slowRamps: false, smooth: 12, articTilt: 1, tiltTable: "", shiftScale: 0, shiftTable: "", force: false };
   for (let i = 0; i < a.length; i++) {
     const v = a[i + 1];
     switch (a[i]) {
@@ -49,6 +53,7 @@ function args(): { lists: string[]; out: string; body: string; fs: number; rate:
       case "--body": o.body = v; i++; break;
       case "--fs": o.fs = Number(v); i++; break;
       case "--rate": o.rate = Number(v); i++; break;
+      case "--slow-ramps": o.slowRamps = true; break;
       case "--smooth": o.smooth = Number(v); i++; break;
       case "--artic-tilt": o.articTilt = Number(v); i++; break;
       case "--tilt-table": o.tiltTable = v; i++; break;
@@ -58,7 +63,7 @@ function args(): { lists: string[]; out: string; body: string; fs: number; rate:
       default: throw new Error(`unknown argument ${a[i]}`);
     }
   }
-  if (!o.lists.length || !o.out) throw new Error("usage: --list <csv> [--list …] --out <dir> [--body male] [--fs 111] [--rate 1] [--smooth 12] [--artic-tilt 1] [--tilt-table <json>] [--shift-scale 0] [--shift-table <json>] [--force]");
+  if (!o.lists.length || !o.out) throw new Error("usage: --list <csv> [--list …] --out <dir> [--body male] [--fs 111] [--rate 1] [--slow-ramps] [--smooth 12] [--artic-tilt 1] [--tilt-table <json>] [--shift-scale 0] [--shift-table <json>] [--force]");
   return o;
 }
 
@@ -165,6 +170,7 @@ index.settings = {
   body: o.body,
   f0: F0[o.body],
   rate: o.rate,
+  ...(o.slowRamps ? { slowRamps: true } : {}),
   trajectorySmoothingHz: o.smooth,
   sensor: spec,
   coupling: rig.coupling,
@@ -191,7 +197,8 @@ for (const text of all) {
   used.add(file);
   // a word on its own is said in its citation form ("and" as /ænd/, not the weak /ənd/)
   const phrases = /\s/.test(text) ? g2p.toPhrases(text) : [{ segments: g2p.word(text, false).map((s, i, a) => (i === a.length - 1 ? { ...s, wordEnd: true } : s)), intonation: "statement" as const, pause: 0.3 }];
-  const plan = E.planPhrases(phrases, { body, t0: 0.25, rate: o.rate, f0: F0[o.body] });
+  const planned = E.planPhrases(phrases, { body, t0: 0.25, rate: o.rate, f0: F0[o.body] });
+  const plan = o.slowRamps ? Y.slowRamps(planned, o.rate) : planned;
   const r = await Y.render(wasm, plan, { body, f0: F0[o.body] });
   const kin = S.kinematics(r, rig, A.VoiceModel.articFromArray);
   const sig = S.signals(kin, rig, { deg: 0, seed: 1 }, [pv.x, pv.y, pv.z], o.smooth);
