@@ -5,6 +5,9 @@
  */
 import { beforeAll, describe, expect, test } from "bun:test";
 import { initEngine, wasmModule } from "../../tests/harness.ts";
+import CURVE from "../src/articCurvePeople.generated.json";
+import FILTER from "../src/articFilterPeople.generated.json";
+import type { CurveTilt } from "../src/sensors.ts";
 
 type M = {
   S: typeof import("../src/sensors.ts");
@@ -286,6 +289,121 @@ describe("readings", () => {
     for (const own of Object.values(P))
       for (const id of ["S1", "S2", "S3", "S4", "S5"] as const)
         for (const ax of ["x", "y", "z"] as const) for (const a of M.S.TILT_ARTICS) expect(Number.isFinite(own[id][ax][a])).toBe(true);
+  });
+
+  test("tiltCurve replaces the tilt table: straight-only curves tilt as the table, and nothing at NEUTRAL (synth-batch --curve-table)", () => {
+    const { rig } = rigFor();
+    const N = M.E.NEUTRAL, T = M.S.ARTIC_TILT;
+    const pos = new Float64Array(18), ang = new Float64Array(6), ro = new Float64Array(6);
+    const ang1 = new Float64Array(6), ro1 = new Float64Array(6);
+    const moved = { ...N, jaw: N.jaw + 0.4, lipProt: N.lipProt + 0.3, tbY: N.tbY - 0.2 };
+    rig.pose(moved, pos, ang1, undefined, undefined, ro1);
+    // the shared gains as curves with no knots, over a table that would tilt otherwise
+    const none = Object.fromEntries(M.S.TILT_ARTICS.map((k) => [k, [] as number[]])) as unknown as CurveTilt["knots"];
+    const straight = (g: Record<string, number>) => Object.fromEntries(Object.entries(g).map(([k, v]) => [k, [v]]));
+    rig.tiltCurve = {
+      knots: none,
+      scales: none,
+      sensors: Object.fromEntries(Object.entries(T).map(([id, t]) => [id, { x: straight(t.x), z: straight(t.z) }])) as unknown as CurveTilt["sensors"],
+    };
+    rig.tiltTable = M.S.ARTIC_TILT_PEOPLE.HHJ;
+    rig.pose(moved, pos, ang, undefined, undefined, ro);
+    for (let s = 0; s < 6; s++) {
+      expect(ang[s]).toBeCloseTo(ang1[s], 12);
+      expect(ro[s]).toBeCloseTo(ro1[s], 12);
+    }
+    // a fitted curve: no tilt at NEUTRAL, and some away from it
+    rig.tiltCurve = M.S.ARTIC_CURVE_PEOPLE.HHJ.tilt;
+    rig.pose({ ...N }, pos, ang, undefined, undefined, ro);
+    for (let s = 0; s < 5; s++) expect(Math.abs(ro[s])).toBeLessThan(1e-12);
+    rig.pose(moved, pos, ang, undefined, undefined, ro);
+    expect(Math.max(...[0, 1, 2, 3, 4].map((s) => Math.abs(ro[s])))).toBeGreaterThan(1e-4);
+  });
+
+  test("ARTIC_CURVE_PEOPLE: sensors.ts's curves give the fit's tilt (fit_shift_spline.py's check values)", () => {
+    const P = M.S.ARTIC_CURVE_PEOPLE;
+    expect(Object.keys(P).sort()).toEqual(["HHJ", "JJH", "LJSA", "LTG", "SMC"]);
+    for (const own of Object.values(P))
+      for (const id of ["S1", "S2", "S3", "S4", "S5"] as const)
+        for (const a of M.S.TILT_ARTICS) {
+          const nt = own.tilt.scales[a].length;
+          expect(nt).toBe(Math.max(0, own.tilt.knots[a].length - 2));
+          for (const ax of ["x", "z"] as const) expect(own.tilt.sensors[id][ax][a].length).toBe(1 + nt);
+          for (const ax of ["x", "y", "z"] as const) expect(Number.isFinite(own.shift[id][ax][a])).toBe(true);
+        }
+    // somewhere curved: more than straight terms
+    expect(M.S.TILT_ARTICS.some((a) => P.HHJ.tilt.knots[a].length > 2)).toBe(true);
+    const ck = CURVE.check, curve = P[ck.subject].tilt;
+    for (const [id, axes] of Object.entries(ck.sensors) as [keyof typeof curve.sensors, { x: number[]; z: number[] }][])
+      for (const ax of ["x", "z"] as const)
+        ck.articulations.forEach((a, i) => {
+          const got = M.S.curveTilt(curve, curve.sensors[id][ax], a) - M.S.curveTilt(curve, curve.sensors[id][ax], ck.reference);
+          expect(got).toBeCloseTo(axes[ax][i], 9);
+        });
+  });
+
+  test("tiltFilter adds w·(a(t + lag) − NEUTRAL) to the tilt, the later articulation at a positive lag, the ends held (synth-batch --curve-table with a filter)", () => {
+    const { rig } = rigFor();
+    const fs = 750, n = 600, i0 = 300, dj = 0.3, N = M.E.NEUTRAL;
+    const tr = track(fs, n, (t) => ({ ...N, jaw: N.jaw + (Math.round(t * fs) >= i0 ? dj : 0) }));
+    const own = M.S.ARTIC_FILTER_PEOPLE.HHJ;
+    rig.tiltCurve = own.tilt;
+    const base = M.S.kinematics(tr, rig, M.A.VoiceModel.articFromArray);
+    // only S1's turn with the jaw: the other sites and S1's roll stay as they were
+    const w = own.filter.sensors.S1!.z.jaw!;
+    rig.tiltFilter = { lagsMs: own.filter.lagsMs, sensors: { S1: { x: {}, z: { jaw: w } } } };
+    const kin = M.S.kinematics(tr, rig, M.A.VoiceModel.articFromArray);
+    const lags = own.filter.lagsMs.map((ms) => Math.round((ms / 1000) * fs)), nS = kin.nS;
+    expect(Math.max(...lags)).toBeGreaterThan(0);
+    for (const i of [0, 200, 240, 280, 295, 299, 300, 305, 320, 360, 599]) {
+      let want = 0;
+      lags.forEach((L, m) => {
+        if (Math.max(0, Math.min(n - 1, i + L)) >= i0) want += w[m] * dj;
+      });
+      expect(kin.ang[i * nS] - base.ang[i * nS]).toBeCloseTo((rig.coupling.articTilt * want * Math.PI) / 180, 6);
+      expect(kin.roll[i * nS]).toBe(base.roll[i * nS]);
+      for (let s = 1; s < nS; s++) expect(kin.ang[i * nS + s]).toBe(base.ang[i * nS + s]);
+    }
+    // drawn between the frames as the readings have it, the filter's share included (the 3D view once drew pose() alone)
+    const pos = new Float64Array(nS * 3), [ang, tw, ro] = [0, 1, 2].map(() => new Float64Array(nS));
+    for (const [u, i, f] of [[310, 310, 0], [299.25, 299, 0.25], [-5, 0, 0], [n + 5, n - 2, 1]]) {
+      M.S.poseAt(kin, tr.times[0] + u / fs, pos, ang, tw, ro);
+      for (const [got, src, m] of [[pos, kin.pos, nS * 3], [ang, kin.ang, nS], [tw, kin.twist, nS], [ro, kin.roll, nS]] as const)
+        for (let j = 0; j < m; j++) expect(got[j]).toBeCloseTo(src[i * m + j] * (1 - f) + src[(i + 1) * m + j] * f, 6);
+    }
+    M.S.poseAt(kin, tr.times[0] + 310 / fs, pos, ang, tw, ro);
+    expect(Math.abs(ang[0] - base.ang[310 * nS])).toBeGreaterThan(1e-3);
+    // before the step by more than the longest lag, and after it by more than the shortest: none, then all of it
+    expect(kin.ang[0] - base.ang[0]).toBe(0);
+    expect(kin.ang[(n - 1) * nS] - base.ang[(n - 1) * nS]).toBeCloseTo((rig.coupling.articTilt * w.reduce((a, b) => a + b, 0) * dj * Math.PI) / 180, 6);
+  });
+
+  test("ARTIC_FILTER_PEOPLE: lateral among the articulators, a weight per lag, and sensors.ts's curves give the fit's tilt (fit_filter.py's check values)", () => {
+    const P = M.S.ARTIC_FILTER_PEOPLE;
+    expect(Object.keys(P).sort()).toEqual(["HHJ", "JJH", "LJSA", "LTG", "SMC"]);
+    expect(FILTER.articulators).toEqual([...M.S.TILT_ARTICS, "lateral"]);
+    for (const own of Object.values(P)) {
+      expect(own.filter.lagsMs.every(Number.isFinite)).toBe(true);
+      for (const id of ["S1", "S2", "S3", "S4", "S5"] as const)
+        for (const a of own.tilt.articulators!) {
+          const nt = own.tilt.scales[a]!.length;
+          expect(nt).toBe(Math.max(0, own.tilt.knots[a]!.length - 2));
+          for (const ax of ["x", "z"] as const) {
+            expect(own.tilt.sensors[id][ax][a]!.length).toBe(1 + nt);
+            const f = own.filter.sensors[id]![ax][a]!;
+            expect(f.length).toBe(own.filter.lagsMs.length);
+            expect(f.every(Number.isFinite)).toBe(true);
+          }
+          for (const ax of ["x", "y", "z"] as const) expect(Number.isFinite(own.shift[id][ax][a])).toBe(true);
+        }
+    }
+    const ck = FILTER.check, curve = P[ck.subject].tilt;
+    for (const [id, axes] of Object.entries(ck.sensors) as [keyof typeof curve.sensors, { x: number[]; z: number[] }][])
+      for (const ax of ["x", "z"] as const)
+        ck.articulations.forEach((a, i) => {
+          const got = M.S.curveTilt(curve, curve.sensors[id][ax], a) - M.S.curveTilt(curve, curve.sensors[id][ax], ck.reference);
+          expect(got).toBeCloseTo(axes[ax][i], 9);
+        });
   });
 
   test("the mandible sensor's acceleration is the jaw's rotation's", () => {

@@ -32,9 +32,13 @@
  *    anatomy, for what the rules above leave out;
  *  - optionally (off by default), each site's own movement scaled per head axis (`SHIFT_SCALE`,
  *    `shiftScale`) or one participant's fitted extra movement with the 12 articulators
- *    (`ARTIC_SHIFT_PEOPLE`, `SensorRig.shiftTable`): fitted to the recordings, accel/docs/accel.md §14.8.
+ *    (`ARTIC_SHIFT_PEOPLE`, `SensorRig.shiftTable`): fitted to the recordings, accel/docs/accel.md §14.8;
+ *  - or (off by default) one participant's tilt as a curve of each articulator instead of a straight
+ *    gain, with the extra movement fitted with it (`ARTIC_CURVE_PEOPLE`, `SensorRig.tiltCurve`), and
+ *    a straight filter of the articulators in the synthesis's time on top (`ARTIC_FILTER_PEOPLE`,
+ *    `SensorRig.tiltFilter`).
  */
-import type { HumanArtic, HumanFrame } from "../../src/wasm/types.ts";
+import type { ArticKey, HumanArtic, HumanFrame } from "../../src/wasm/types.ts";
 import type { VoiceModel } from "../../src/ui/analysis.ts";
 import type { Vec } from "../../src/ui/render/geom.ts";
 import { type Anatomy3D, REST_ARTIC } from "../../src/ui/render/anatomy3d.ts";
@@ -44,6 +48,8 @@ import TILT_FIT from "./articTilt.generated.json";
 import TILT_PEOPLE from "./articTiltPeople.generated.json";
 import SHIFT_FIT from "./shiftScale.generated.json";
 import SHIFT_PEOPLE from "./articShiftPeople.generated.json";
+import CURVE_PEOPLE from "./articCurvePeople.generated.json";
+import FILTER_PEOPLE from "./articFilterPeople.generated.json";
 
 export type V3 = [number, number, number];
 /** standard gravity, m/s² */
@@ -166,11 +172,14 @@ export type ShiftScale = Readonly<Record<"S1" | "S2" | "S3" | "S4" | "S5", Reado
  */
 export const SHIFT_SCALE: ShiftScale = SHIFT_FIT.sensors;
 
+/** per articulator: the 12 of `TILT_ARTICS` always, others (lateral) where a table has them */
+export type PerArtic<T> = Readonly<Record<TiltArtic, T>> & Readonly<Partial<Record<ArticKey, T>>>;
+
 /** a site's fitted extra movement: mm per unit change of each articulator from the engine's NEUTRAL, along the head's x, y, z */
 export interface ArticShift {
-  x: Readonly<Record<TiltArtic, number>>;
-  y: Readonly<Record<TiltArtic, number>>;
-  z: Readonly<Record<TiltArtic, number>>;
+  x: PerArtic<number>;
+  y: PerArtic<number>;
+  z: PerArtic<number>;
 }
 
 /** the sites' fitted extra movements, one per sensor */
@@ -186,6 +195,88 @@ export type ShiftTable = Readonly<Record<"S1" | "S2" | "S3" | "S4" | "S5", Artic
  * accel/docs/accel.md §14.8.
  */
 export const ARTIC_SHIFT_PEOPLE: Readonly<Record<string, ShiftTable>> = SHIFT_PEOPLE.people;
+
+/** per articulator: [degrees per unit, then degrees per scaled curved term] */
+export type CurveCoefs = PerArtic<readonly number[]>;
+
+/**
+ * The boards' tilt as a curve of each articulator instead of a straight gain (a one-layer KAN):
+ * φ(a) = c₀·a + Σ_m c_m·scale_m·N_m(a) degrees, N_m the curved terms of a natural cubic spline on the
+ * articulator's knots (straight beyond its end knots; no knots: straight only), taken from NEUTRAL.
+ */
+export interface CurveTilt {
+  /** the articulators it reads (`TILT_ARTICS` if not given) */
+  articulators?: readonly ArticKey[];
+  /** per articulator, the spline's knots (articulator values); none: straight only */
+  knots: PerArtic<readonly number[]>;
+  /** per articulator, each curved term's scale (two fewer than its knots) */
+  scales: PerArtic<readonly number[]>;
+  /** per sensor, about the head's forward axis x and lateral axis z */
+  sensors: Readonly<Record<"S1" | "S2" | "S3" | "S4" | "S5", Readonly<{ x: CurveCoefs; z: CurveCoefs }>>>;
+}
+
+/** one axis's curved tilt (degrees) at an articulation, the sum of the curves, not taken from NEUTRAL */
+export function curveTilt(c: CurveTilt, coef: CurveCoefs, a: Readonly<Partial<Record<ArticKey, number>>>): number {
+  let v = 0;
+  for (const n of c.articulators ?? TILT_ARTICS) {
+    const w = coef[n]!, xi = c.knots[n]!, sc = c.scales[n]!, x = a[n]!, K = xi.length;
+    v += w[0] * x;
+    if (K > 2) {
+      // ESL 5.4–5.5: d_k = ((x − ξ_k)₊³ − (x − ξ_K)₊³) / (ξ_K − ξ_k), N_m = d_m − d_{K−1}
+      const d = (k: number) => (Math.max(x - xi[k], 0) ** 3 - Math.max(x - xi[K - 1], 0) ** 3) / (xi[K - 1] - xi[k]);
+      const last = d(K - 2);
+      for (let m = 0; m < K - 2; m++) v += w[1 + m] * sc[m] * (d(m) - last);
+    }
+  }
+  return v;
+}
+
+/**
+ * Each participant's tilt as curves of the 12 articulators, and the extra movement of the sites fitted with
+ * it: both jointly to their word trials of sessions 1–5 at 0.3–20 Hz, by gyrofit/fit_shift_spline.py
+ * (articCurvePeople.generated.json: regenerate, never edit), for `SensorRig.tiltCurve` and `shiftTable`
+ * (synth-batch.ts --curve-table). Re-synthesized, the new words of session 6 score R² 26.1 % at 0.3–20 Hz
+ * (mean of 25 person × sensor cells; the straight own tilt + own shift: 22.8 %), above it in all 25 cells.
+ * accel/docs/accel.md §14.8 (조음값별 곡선, 곡선 기울기를 합성기에 넣기).
+ */
+export const ARTIC_CURVE_PEOPLE: Readonly<Record<string, Readonly<{ tilt: CurveTilt; shift: ShiftTable }>>> = Object.fromEntries(
+  Object.entries(CURVE_PEOPLE.people).map(([p, v]) => [p, { tilt: { knots: CURVE_PEOPLE.knots, scales: CURVE_PEOPLE.scales, sensors: v.tilt }, shift: v.shift }]),
+);
+
+/**
+ * A straight filter of the articulators in the synthesis's time, added to the boards' tilt: at each
+ * frame, Σ over articulators and lags of w·(a(t + lag) − NEUTRAL) degrees, the track's ends held. In
+ * synth time because the synthesizer knows its own clock, not the speaker's: fitted with each trial's
+ * lags stretched by its measured/synth length, as its articulators are. Added before the paths are
+ * smoothed, as fitted.
+ */
+export interface TiltFilter {
+  /** the lags (ms, synth time; positive: the articulator's value that much later) */
+  lagsMs: readonly number[];
+  /** per sensor, about the head's forward axis x and lateral axis z, per articulator: degrees per unit at each lag */
+  sensors: Readonly<Partial<Record<"S1" | "S2" | "S3" | "S4" | "S5", Readonly<{ x: Readonly<Partial<Record<ArticKey, readonly number[]>>>; z: Readonly<Partial<Record<ArticKey, readonly number[]>>> }>>>>;
+}
+
+/**
+ * Each participant's curved tilt with a straight filter in the synthesis's time on top (±80 ms: ±210 ms
+ * of the speakers' at the median stretch), and the extra movement of the sites fitted with them: all
+ * jointly to their word trials of sessions 1–5 at 0.3–20 Hz, with the 12 articulators and lateral, by
+ * gyrofit/fit_filter.py (articFilterPeople.generated.json: regenerate, never edit), for
+ * `SensorRig.tiltCurve`, `tiltFilter` and `shiftTable` (synth-batch.ts --curve-table). Re-synthesized,
+ * the new words of session 6 score R² 28.8 % at 0.3–20 Hz (mean of 25 person × sensor cells; the curves
+ * alone, `ARTIC_CURVE_PEOPLE`: 26.1 %), above them in all 25 cells; 2–20 Hz 0.1 % (−2.6 %).
+ * accel/docs/accel.md §14.8 (합성 시간 필터를 합성기에 넣기).
+ */
+export const ARTIC_FILTER_PEOPLE: Readonly<Record<string, Readonly<{ tilt: CurveTilt; filter: TiltFilter; shift: ShiftTable }>>> = Object.fromEntries(
+  Object.entries(FILTER_PEOPLE.people).map(([p, v]) => [
+    p,
+    {
+      tilt: { articulators: FILTER_PEOPLE.articulators as ArticKey[], knots: FILTER_PEOPLE.knots, scales: FILTER_PEOPLE.scales, sensors: v.tilt },
+      filter: { lagsMs: FILTER_PEOPLE.lagsMs, sensors: v.filter },
+      shift: v.shift,
+    },
+  ]),
+);
 
 /** the upper lip's outline point sensor 1 rides on (index into HumanFrame.upperLip: 6 is the lips' edge, 11 under the nose) */
 const UL_U = 9;
@@ -276,6 +367,12 @@ export class SensorRig {
   /** one participant's fitted extra movement of the sites (`ARTIC_SHIFT_PEOPLE`, fit_shift12.py's
    * articShift_<person>.json), or none */
   shiftTable: ShiftTable | null = null;
+  /** one participant's tilt as curves of the articulators (`ARTIC_CURVE_PEOPLE`, fit_shift_spline.py's
+   * articCurve_<person>.json) in place of `tiltTable`, or none */
+  tiltCurve: CurveTilt | null = null;
+  /** a straight filter of the articulators in the synthesis's time on top of the tilt (`ARTIC_FILTER_PEOPLE`,
+   * fit_filter.py's articFilter_<person>.json), or none: `kinematics` adds it, `pose` does not */
+  tiltFilter: TiltFilter | null = null;
 
   constructor(
     readonly model: VoiceModel,
@@ -426,10 +523,13 @@ export class SensorRig {
       for (const n of TILT_ARTICS) v += g[n] * (a[n] - NEUTRAL[n]);
       return (cp.articTilt * v * Math.PI) / 180;
     };
-    // the fitted extra movement along one head axis with all 12 articulators (shiftTable), mm → cm
+    // or the curved tilt (tiltCurve), radians, from NEUTRAL
+    const tc = this.tiltCurve;
+    const curved = (g: CurveCoefs) => (tc ? (cp.articTilt * (curveTilt(tc, g, a) - curveTilt(tc, g, NEUTRAL)) * Math.PI) / 180 : 0);
+    // the fitted extra movement along one head axis with the table's articulators (shiftTable), mm → cm
     const extra = (g: ArticShift["x"]) => {
       let v = 0;
-      for (const n of TILT_ARTICS) v += g[n] * (a[n] - NEUTRAL[n]);
+      for (const n in g) v += g[n as ArticKey]! * (a[n as ArticKey] - NEUTRAL[n as ArticKey]);
       return 0.1 * v;
     };
     const put = (i: number, x: number, y: number, z: number, an: number, tw = 0) => {
@@ -451,9 +551,10 @@ export class SensorRig {
       pos[3 * i] = x;
       pos[3 * i + 1] = y;
       pos[3 * i + 2] = z;
-      ang[i] = an + (t ? fitted(t.z) : 0);
+      const cv = tc?.sensors[id];
+      ang[i] = an + (cv ? curved(cv.z) : t ? fitted(t.z) : 0);
       if (twist) twist[i] = tw;
-      if (roll) roll[i] = t ? fitted(t.x) : 0;
+      if (roll) roll[i] = cv ? curved(cv.x) : t ? fitted(t.x) : 0;
     };
     // the lips' own turns and twists (LIP_TILT)
     const dAp = a.lipAp - REST_ARTIC.lipAp, dPr = a.lipProt - REST_ARTIC.lipProt, dWi = a.lipWidth - REST_ARTIC.lipWidth;
@@ -521,6 +622,7 @@ export function kinematics(track: ArticTrack, rig: SensorRig, articFrom: (arr: A
   const nS = rig.sites.length;
   const pos = new Float32Array(track.n * nS * 3), ang = new Float32Array(track.n * nS), twist = new Float32Array(track.n * nS), roll = new Float32Array(track.n * nS);
   const p = new Float64Array(nS * 3), an = new Float64Array(nS), tw = new Float64Array(nS), ro = new Float64Array(nS);
+  const arts: HumanArtic[] = [];
   for (let i = 0; i < track.n; i++) {
     const a = articFrom(track.artic.subarray(i * track.nArtic, (i + 1) * track.nArtic));
     rig.pose(a, p, an, undefined, tw, ro);
@@ -528,8 +630,55 @@ export function kinematics(track: ArticTrack, rig: SensorRig, articFrom: (arr: A
     ang.set(an, i * nS);
     twist.set(tw, i * nS);
     roll.set(ro, i * nS);
+    if (rig.tiltFilter) arts.push(a);
   }
+  if (rig.tiltFilter) addTiltFilter(rig.tiltFilter, arts, track.fs, rig, ang, roll);
   return { fs: track.fs, n: track.n, nS, times: track.times, pos, ang, twist, roll };
+}
+
+/**
+ * The sites at voice time t (s) as `kinematics` left them, between its frames in a straight line, the ends
+ * held: what to draw beside its readings. `SensorRig.pose` alone sees one articulation, so it lacks the
+ * tilt filter's share. Arguments as `pose`'s.
+ */
+export function poseAt(kin: Kinematics, t: number, pos: Float64Array, ang: Float64Array, twist: Float64Array, roll: Float64Array): void {
+  const u = (t - kin.times[0]) * kin.fs;
+  const i = Math.max(0, Math.min(kin.n - 2, Math.floor(u))), w = Math.max(0, Math.min(1, u - i));
+  const at = (src: Float32Array, m: number, out: Float64Array) => {
+    for (let j = 0; j < m; j++) out[j] = src[i * m + j] * (1 - w) + src[(i + 1) * m + j] * w;
+  };
+  at(kin.pos, kin.nS * 3, pos);
+  at(kin.ang, kin.nS, ang);
+  at(kin.twist, kin.nS, twist);
+  at(kin.roll, kin.nS, roll);
+}
+
+/** Adds a tilt filter's share to each site's turn (its z) and roll (its x), radians, over a track's articulations at fs. */
+function addTiltFilter(tf: TiltFilter, arts: readonly HumanArtic[], fs: number, rig: SensorRig, ang: Float32Array, roll: Float32Array): void {
+  const n = arts.length, nS = rig.sites.length, gain = (rig.coupling.articTilt * Math.PI) / 180;
+  const lags = tf.lagsMs.map((ms) => Math.round((ms / 1000) * fs));
+  const from = new Map<ArticKey, Float64Array>();
+  const series = (k: ArticKey) => {
+    let d = from.get(k);
+    if (!d) from.set(k, (d = Float64Array.from(arts, (a) => a[k] - NEUTRAL[k])));
+    return d;
+  };
+  for (let s = 0; s < nS; s++) {
+    const c = tf.sensors[rig.sites[s].id as keyof TiltFilter["sensors"]];
+    if (!c) continue;
+    for (const [g, out] of [[c.z, ang], [c.x, roll]] as const) {
+      const v = new Float64Array(n);
+      for (const k in g) {
+        const w = g[k as ArticKey]!, d = series(k as ArticKey);
+        for (let m = 0; m < lags.length; m++) {
+          const L = lags[m], wm = w[m] * gain;
+          if (wm === 0) continue;
+          for (let i = 0; i < n; i++) v[i] += wm * d[Math.max(0, Math.min(n - 1, i + L))];
+        }
+      }
+      for (let i = 0; i < n; i++) out[i * nS + s] += v[i];
+    }
+  }
 }
 
 /** Slow random head movement (rotations about the neck): amplitude per axis (degrees) and a seed. */

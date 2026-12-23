@@ -18,6 +18,7 @@ CHIMERA(원래 `chimera-vocal-synth`)에 이 프로젝트가 더한 것은 모�
   | 페이지 코드 | `accel/src/` |
   | 테스트 (`*.test.ts`) | `accel/tests/` |
   | 일괄 처리·분석 스크립트 | `accel/tools/` |
+  | 인식 모델 학습 비교 (합성 신호의 효과) | `accel/decoder/` |
   | 문서 | `accel/docs/` |
 
 - 원래 코드와 다르게 동작해야 하면 원래 파일을 고치지 말고 `accel/src/`에서 감싸거나 필요한 부분을 가져와 바꿉니다.

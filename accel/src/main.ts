@@ -168,17 +168,24 @@ const tiltWho = () => $<HTMLSelectElement>("tiltWho").value;
 for (const p of Object.keys(S.ARTIC_TILT_PEOPLE)) $("tiltWho").append(new Option(`${p} 본인`, p));
 
 /** the sites' movement: "" the engine's own, "shared" scaled per axis (SHIFT_SCALE), "own" the tilt's
- * person's extra movement (ARTIC_SHIFT_PEOPLE, fitted on top of their own tilt, so only with it) */
+ * person's extra movement (ARTIC_SHIFT_PEOPLE, fitted on top of their own tilt, so only with it), "filter"
+ * the tilt's person's curves and filter in synth time with the movement fitted with them (ARTIC_FILTER_PEOPLE:
+ * the tilt too, in place of their straight tilt) */
 const shiftWho = () => $<HTMLSelectElement>("shiftWho").value;
 
 function readCoupling(): void {
   for (const k of ["corner", "subJaw", "subTongueY", "subTongueX", "subHyoid", "lipTilt", "articTilt"] as const) rig.coupling[k] = num(k);
   rig.tiltTable = S.ARTIC_TILT_PEOPLE[tiltWho()] ?? S.ARTIC_TILT;
-  const own = $<HTMLSelectElement>("shiftWho").querySelector<HTMLOptionElement>("option[value=own]")!;
+  const sel = $<HTMLSelectElement>("shiftWho");
+  const own = sel.querySelector<HTMLOptionElement>("option[value=own]")!, filt = sel.querySelector<HTMLOptionElement>("option[value=filter]")!;
   own.disabled = !S.ARTIC_SHIFT_PEOPLE[tiltWho()];
-  if (own.disabled && shiftWho() === "own") $<HTMLSelectElement>("shiftWho").value = "";
+  filt.disabled = !S.ARTIC_FILTER_PEOPLE[tiltWho()];
+  if ((own.disabled && shiftWho() === "own") || (filt.disabled && shiftWho() === "filter")) sel.value = "";
   rig.coupling.shiftScale = shiftWho() === "shared" ? 1 : 0;
-  rig.shiftTable = shiftWho() === "own" ? S.ARTIC_SHIFT_PEOPLE[tiltWho()] : null;
+  const f = shiftWho() === "filter" ? S.ARTIC_FILTER_PEOPLE[tiltWho()] : undefined;
+  rig.tiltCurve = f?.tilt ?? null;
+  rig.tiltFilter = f?.filter ?? null;
+  rig.shiftTable = shiftWho() === "own" ? S.ARTIC_SHIFT_PEOPLE[tiltWho()] : (f?.shift ?? null);
 }
 
 // ------------------------------------------------------------------ the pipeline
@@ -201,6 +208,7 @@ async function generate(): Promise<void> {
       bodyName = body;
       model = new A.VoiceModel(BODIES[body], 48000);
       rig = new S.SensorRig(model, head);
+      kin = null; // the last body's
       buildSensorMeshes();
       home();
     }
@@ -371,7 +379,9 @@ function frame(now: number): void {
   // the sensors
   const nS = rig.sites.length;
   const pos = new Float64Array(nS * 3), ang = new Float64Array(nS), tw = new Float64Array(nS), ro = new Float64Array(nS);
-  rig.pose(a, pos, ang, f, tw, ro);
+  // where the readings have them (the tilt filter included, which pose alone cannot give)
+  if (kin) S.poseAt(kin, t, pos, ang, tw, ro);
+  else rig.pose(a, pos, ang, f, tw, ro);
   rig.sites.forEach((s, i) => {
     const m = meshes[i];
     if (!m) return;
@@ -468,8 +478,8 @@ $("json").addEventListener("click", () => {
     smoothHz: num("smooth"),
     swayDeg: num("sway"),
     coupling: rig.coupling,
-    tiltFit: tiltWho() || "shared",
-    shiftFit: shiftWho() === "own" ? tiltWho() : shiftWho() || "none",
+    tiltFit: shiftWho() === "filter" ? `${tiltWho()} curves + filter` : tiltWho() || "shared",
+    shiftFit: shiftWho() === "own" || shiftWho() === "filter" ? tiltWho() : shiftWho() || "none",
     sites: rig.sites,
   });
   download(`chimera-accel-${stamp()}.json`, JSON.stringify(meta, null, 2), "application/json");

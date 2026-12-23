@@ -3,7 +3,7 @@ Word trials side by side, in a window you can step through: the synthetic sensor
 people's recordings of the same word. One row per sensor (S1-S5); one column for the synthetic, then
 one per person.
 
-    python accel/tools/word_viewer.py [--smooth HZ] [--tilt [PERSON]] [--shift shared|own] [--session N] [--trial K] [--band LO HI [--filter-synth]] [--align] [--frac F] [--save PNG]
+    python accel/tools/word_viewer.py [--smooth HZ] [--tilt [PERSON]] [--shift shared|own|curve|filter] [--session N] [--trial K] [--band LO HI [--filter-synth]] [--align] [--frac F] [--save PNG]
 
 The synthetic is synth-batch.ts's output for the word (111 Hz like the recordings, gravity in, no noise,
 no bias) with the paths smoothed at --smooth Hz before they are differentiated (0: not smoothed; the
@@ -25,8 +25,14 @@ switch between the shared fit and each person's.
 site's own movement per head axis (sensors.ts SHIFT_SCALE, synth-batch --shift-scale 1: results/synth/male_tilt_scale),
 own adds the tilt's person's own extra movement (gyrofit/fit_shift12.py's articShift_<person>.json, synth-batch
 --shift-table: results/synth/male_tilt_<person>_shift), fitted on top of that person's own tilt, so it needs
---tilt PERSON. A word not in such a folder is made into <body>_smooth<HZ>_tilt[_<person>]_scale or _shift/. The
-window's 병진 buttons switch between 원래 모델 (the engine's movement), 공용 병진 and 개인 병진.
+--tilt PERSON. curve tilts the boards by the --tilt PERSON's curves of the articulators instead of straight gains
+(a one-layer KAN, accel.md 14.8 조음값별 곡선) and moves the sites by the extra movement fitted with them, jointly
+(gyrofit/fit_shift_spline.py's articCurve_<person>.json, synth-batch --curve-table: results/synth/male_curve_<person>).
+filter adds a straight filter of the articulators in the synthesis's time (+-80 ms) to those curves, with lateral
+among the articulators, all fitted together (accel.md 14.8 합성 시간 필터; gyrofit/fit_filter.py's
+articFilter_<person>.json: results/synth/male_filter_<person>). A word not in such a folder is made into
+<body>_smooth<HZ>_tilt[_<person>]_scale, _shift, _curve or _filter/. The window's 병진 buttons switch between
+원래 모델 (the engine's movement), 공용 병진, 개인 병진, 곡선 기울기 and 필터 기울기.
 
 Each axis is shown in mg with its median taken off (gravity out), or filtered (zero phase, the Butterworth
 compare.py uses): --band LO HI band-passes, --band 0 HI only low-passes (after the median is taken off).
@@ -54,7 +60,8 @@ the model and all six columns share its axes. It fixes 2 of the 3 rotations (not
 In the window: previous / next trial (also the left and right arrow keys), the session and trial boxes
 (Enter or "go"), "share y per row" (one y range across the six columns of a row), gravity alignment,
 with --tilt whose tilt fit the synthetic uses (공용, or a person's own) and its movement (병진: 원래 모델, 공용 병진,
-개인 병진), and the filter shown (표시: 원신호,
+개인 병진, 곡선 기울기: the person's curved tilt with its movement, 필터 기울기: with the filter on top), and the
+filter shown (표시: 원신호,
 12 Hz low-pass, 0.3-20 Hz as compare.py compares, 0.3-12 Hz, 0.3-2 Hz as the tilt fit; --band's own if
 it is none of these), and whether the synthetic is filtered too.
 """
@@ -126,13 +133,15 @@ def word_lists(data: Path) -> dict[int, dict[int, dict[str, str]]]:
 class SynthSource:
     """the synthetic readings of a word at one smoothing, tilt and movement: from a matching synth-batch folder,
     else made now. tilt: "" none, "shared" the boards' fitted ARTIC_TILT, else a person whose own fit (`table`) is
-    used. shift: "" the engine's movement, "shared" SHIFT_SCALE's, "own" the tilt's person's (`shift_table`)"""
+    used. shift: "" the engine's movement, "shared" SHIFT_SCALE's, "own" the tilt's person's (`shift_table`), "curve"
+    the tilt's person's curved tilt and the movement fitted with it (`shift_table`: their articCurve_<person>.json),
+    "filter" that with a filter in the synthesis's time on top (`shift_table`: their articFilter_<person>.json)"""
 
     def __init__(self, root: Path, smooth: float, body: str, bun: str, tilt: str = "", table: Path | None = None,
                  shift: str = "", shift_table: Path | None = None):
         self.root, self.smooth, self.body, self.bun, self.tilt, self.table = root, smooth, body, bun, tilt, table
         self.shift, self.shift_table = shift, shift_table
-        suffix = {"": "", "shared": "_tilt"}.get(tilt, f"_tilt_{tilt}") + {"": "", "shared": "_scale", "own": "_shift"}[shift]
+        suffix = {"": "", "shared": "_tilt"}.get(tilt, f"_tilt_{tilt}") + {"": "", "shared": "_scale", "own": "_shift", "curve": "_curve", "filter": "_filter"}[shift]
         self.cache = root / "viewer" / f"{body}_smooth{smooth:g}{suffix}"
         self.folders = [p.parent for p in sorted(root.glob("*/index.json")) + sorted(root.glob("viewer/*/index.json"))
                         if self._matches(p) and p.parent != self.cache]
@@ -150,7 +159,15 @@ class SynthSource:
         # the movement: scaled as SHIFT_SCALE (synth-batch --shift-scale), a person's extra (--shift-table), or neither
         scale = float(s.get("coupling", {}).get("shiftScale", 0))
         moved = (s.get("shiftTable") or {}).get("subject")
-        return (tilt == (1.0 if self.tilt else 0.0) and own == (None if self.tilt in ("", "shared") else self.tilt)
+        # a person's curved tilt with its movement (--curve-table, male_curve_<person>): no tilt table, no shift table;
+        # with a filter in synth time on top (male_filter_<person>) or not
+        curve = (s.get("curveTable") or {}).get("subject")
+        filtered = "filter" in (s.get("curveTable") or {})
+        if self.shift in ("curve", "filter"):
+            person = tilt == 1.0 and own is None and curve == self.tilt and filtered == (self.shift == "filter")
+        else:
+            person = curve is None and own == (None if self.tilt in ("", "shared") else self.tilt)
+        return (tilt == (1.0 if self.tilt else 0.0) and person
                 and scale == (1.0 if self.shift == "shared" else 0.0) and moved == (self.tilt if self.shift == "own" else None)
                 and s.get("body") == self.body and float(s.get("rate", 1)) == 1.0
                 and float(s.get("trajectorySmoothingHz", -1)) == self.smooth and float(sp.get("fs", 0)) == FS
@@ -178,7 +195,12 @@ class SynthSource:
             cmd = [self.bun, str(TOOLS / "synth-batch.ts"), "--list", str(lst), "--out", str(self.cache),
                    "--body", self.body, "--fs", f"{FS:g}", "--smooth", f"{self.smooth:g}",
                    "--artic-tilt", "1" if self.tilt else "0"]
-            if self.tilt not in ("", "shared"):
+            if self.shift in ("curve", "filter"):
+                if not (self.shift_table and self.shift_table.exists()):
+                    fit = "fit_shift_spline.py" if self.shift == "curve" else "fit_filter.py"
+                    raise RuntimeError(f"{self.tilt}'s {self.shift} table {self.shift_table} is missing: run accel/tools/gyrofit/{fit}")
+                cmd += ["--curve-table", str(self.shift_table)]
+            elif self.tilt not in ("", "shared"):
                 if not (self.table and self.table.exists()):
                     raise RuntimeError(f"{self.tilt}'s tilt table {self.table} is missing: run accel/tools/gyrofit/fit_tilt12.py")
                 cmd += ["--tilt-table", str(self.table)]
@@ -251,8 +273,8 @@ class Viewer:
             if not who:
                 sys.exit(f"--tilt {a.tilt}: no such person (the shared fit: --tilt alone; a person's: {', '.join(self.subjects)})")
             a.tilt = who[0]
-        if a.shift == "own" and a.tilt in ("", "shared"):
-            sys.exit(f"--shift own: a person's own movement was fitted on their own tilt: --tilt PERSON ({', '.join(self.subjects)})")
+        if a.shift in ("own", "curve", "filter") and a.tilt in ("", "shared"):
+            sys.exit(f"--shift {a.shift}: a person's own fit: --tilt PERSON ({', '.join(self.subjects)})")
         self.tilt, self.shift, self.srcs = a.tilt, a.shift, {}
         self.src = self._source(a.tilt, a.shift)
         self.share_y, self.align = False, a.align
@@ -282,17 +304,20 @@ class Viewer:
 
     def _source(self, tilt: str, shift: str) -> SynthSource:
         """the synthetic at this tilt and movement (one each, kept): a person's own fits are fit_tilt12.py's
-        articTilt_<person>.json and fit_shift12.py's articShift_<person>.json"""
+        articTilt_<person>.json and fit_shift12.py's articShift_<person>.json, the curved tilt fit_shift_spline.py's
+        articCurve_<person>.json, with the filter fit_filter.py's articFilter_<person>.json"""
         if (tilt, shift) not in self.srcs:
             fits = Path(self.a.synth_root).parent / "gyrofit"
             table = fits / f"articTilt_{tilt}.json" if tilt not in ("", "shared") else None
-            moved = fits / f"articShift_{tilt}.json" if shift == "own" else None
+            moved = (fits / {"own": f"articShift_{tilt}.json", "curve": f"articCurve_{tilt}.json", "filter": f"articFilter_{tilt}.json"}[shift]
+                     if shift in ("own", "curve", "filter") else None)
             self.srcs[tilt, shift] = SynthSource(Path(self.a.synth_root), self.a.smooth, self.a.body, self.a.bun, tilt, table, shift, moved)
         return self.srcs[tilt, shift]
 
     def _tilt_name(self) -> str:
         return ({"": "", "shared": "기울기 보정 공용"}.get(self.tilt, f"기울기 보정 {self.tilt} 본인")
-                + {"": "", "shared": " · 공용 병진", "own": " · 개인 병진"}[self.shift])
+                + {"": "", "shared": " · 공용 병진", "own": " · 개인 병진", "curve": " · 곡선 기울기 (병진 함께)",
+                   "filter": " · 필터 기울기 (곡선 + 합성 시간 필터, 병진 함께)"}[self.shift])
 
     # ------------------------------------------------------------------ navigation
 
@@ -342,8 +367,9 @@ class Viewer:
             # the sites' movement, a row above: the engine's, scaled as fitted for all, or the tilt's person's own
             f.text(0.742, 0.0985, "병진", ha="left", va="center", fontsize=9.5, color=INK)
             self.b_shift = {}
-            for j, (sh, name) in enumerate((("", "원래 모델"), ("shared", "공용 병진"), ("own", "개인 병진"))):
-                b = Button(f.add_axes([0.775 + 0.0722 * j, 0.079, 0.0682, 0.039]), name, color="#F3F4F6", hovercolor="#E2E6EA")
+            for j, (sh, name) in enumerate((("", "원래 모델"), ("shared", "공용 병진"), ("own", "개인 병진"), ("curve", "곡선 기울기"),
+                                            ("filter", "필터 기울기"))):
+                b = Button(f.add_axes([0.775 + 0.0433 * j, 0.079, 0.0413, 0.039]), name, color="#F3F4F6", hovercolor="#E2E6EA")
                 b.on_clicked(lambda _, sh=sh: self.set_shift(sh))
                 self.b_shift[sh] = b
             self._mark(self.b_shift, self.shift)
@@ -372,7 +398,7 @@ class Viewer:
         """the synthetic with another tilt fit (the same trial)"""
         if tilt == self.tilt:
             return
-        if tilt == "shared" and self.shift == "own":  # a person's own movement goes with their own tilt
+        if tilt == "shared" and self.shift in ("own", "curve", "filter"):  # a person's own movement goes with their own tilt
             self.shift = ""
             self._mark(self.b_shift, self.shift)
         self.tilt, self.src = tilt, self._source(tilt, self.shift)
@@ -383,8 +409,10 @@ class Viewer:
         """the synthetic with another movement of the sites (the same trial and tilt)"""
         if shift == self.shift:
             return
-        if shift == "own" and self.tilt in ("", "shared"):
-            self._say("개인 병진은 그 사람의 기울기 위에 맞춘 값입니다: 기울기에서 사람을 먼저 고르세요", "#C0392B")
+        if shift in ("own", "curve", "filter") and self.tilt in ("", "shared"):
+            self._say(("개인 병진은 그 사람의 기울기 위에 맞춘 값입니다" if shift == "own"
+                       else ("곡선" if shift == "curve" else "필터") + " 기울기는 사람마다 맞춘 값입니다")
+                      + ": 기울기에서 사람을 먼저 고르세요", "#C0392B")
             return
         self.shift, self.src = shift, self._source(self.tilt, shift)
         self._mark(self.b_shift, self.shift)
@@ -493,7 +521,9 @@ class Viewer:
         self.where = where
         print(f"session {s} trial {k}: {word} /{transcription}/  synth {where}"
               + {"": "", "shared": " (shared tilt"}.get(self.tilt, f" ({self.tilt}'s own tilt")
-              + {"": "", "shared": ", shared movement scale", "own": f", {self.tilt}'s own movement"}[self.shift] + (")" if self.tilt else ""))
+              + {"": "", "shared": ", shared movement scale", "own": f", {self.tilt}'s own movement",
+                    "curve": f", {self.tilt}'s curved tilt with its movement",
+                    "filter": f", {self.tilt}'s curved tilt and filter with their movement"}[self.shift] + (")" if self.tilt else ""))
         self._render()
 
     def _aligned(self) -> tuple[list, list]:
@@ -597,9 +627,11 @@ def main() -> None:
     p.add_argument("--tilt", nargs="?", const="shared", default="", metavar="PERSON",
                    help="the model with the boards' fitted tilt (ARTIC_TILT, accel.md 14.8): results/synth/male_tilt; "
                         "--tilt PERSON: that person's own fit (results/synth/male_tilt_<PERSON>). The window switches between them")
-    p.add_argument("--shift", choices=["shared", "own"], default="",
+    p.add_argument("--shift", choices=["shared", "own", "curve", "filter"], default="",
                    help="the sites' movement as fitted (accel.md 14.8; implies --tilt): shared, each site's own movement scaled "
-                        "per head axis (SHIFT_SCALE); own, the --tilt PERSON's own extra movement. The window's 병진 buttons switch")
+                        "per head axis (SHIFT_SCALE); own, the --tilt PERSON's own extra movement; curve, the --tilt PERSON's "
+                        "curved tilt with the movement fitted with it (results/synth/male_curve_<PERSON>); filter, those curves with "
+                        "a filter in the synthesis's time on top (results/synth/male_filter_<PERSON>). The window's 병진 buttons switch")
     p.add_argument("--session", type=int, default=1)
     p.add_argument("--trial", type=int, default=1, help="the trial (the list's Number, the recording's word<k>.mat)")
     p.add_argument("--band", nargs=2, type=float, metavar=("LO", "HI"),
@@ -635,7 +667,8 @@ def main() -> None:
     v = Viewer(a, interactive=not a.save)
     rel = lambda f: Path(os.path.relpath(f, a.synth_root)).as_posix()  # noqa: E731
     tilt = ({"": "", "shared": " with the fitted tilt"}.get(a.tilt, f" with {a.tilt}'s own fitted tilt")
-            + {"": "", "shared": " and movement scale", "own": " and own movement"}[a.shift])
+            + {"": "", "shared": " and movement scale", "own": " and own movement", "curve": ", curved, with its movement",
+                  "filter": ", curved and filtered, with its movement"}[a.shift])
     print(f"synthetic{tilt} at smoothing {a.smooth:g} Hz from: " + (", ".join(rel(f) for f in v.src.folders) or "none yet")
           + f"; words not there are made in {rel(v.src.cache)}")
     v.draw()

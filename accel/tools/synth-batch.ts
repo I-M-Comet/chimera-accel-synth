@@ -4,7 +4,7 @@
  * files); each distinct Content is said once, through the same pipeline as the /accel/ page.
  *
  *   bun accel/tools/synth-batch.ts --list <csv> [--list <csv> …] --out <dir>
- *       [--body male|female|child] [--fs 111] [--rate 1] [--slow-ramps] [--smooth 12] [--artic-tilt 1] [--tilt-table <json>] [--shift-scale 0] [--shift-table <json>] [--force]
+ *       [--body male|female|child] [--fs 111] [--rate 1] [--slow-ramps] [--smooth 12] [--artic-tilt 1] [--tilt-table <json>] [--shift-scale 0] [--shift-table <json>] [--curve-table <json>] [--force]
  *
  * --slow-ramps, with --rate < 1: the movements between phones slowed by the rate too (synth.ts slowRamps:
  * the gestures' ramps and release holds × 1/rate; the engine lengthens only the phones). settings.slowRamps
@@ -19,6 +19,13 @@
  * `coupling.shiftScale`; 0, the default: as the engine moves it, 1: as fitted). --shift-table adds one
  * participant's fitted extra movement (<results>/gyrofit/articShift_<person>.json, fit_shift12.py; fitted on
  * top of their own tilt, so with --tilt-table articTilt_<person>.json); settings.shiftTable records it.
+ * --curve-table tilts the boards by one participant's curves of the articulators instead (sensors.ts
+ * `SensorRig.tiltCurve`) and moves the sites by the extra movement fitted with them, jointly
+ * (<results>/gyrofit/articCurve_<person>.json, gyrofit/fit_shift_spline.py): not with --tilt-table or
+ * --shift-table. A table with a filter (articFilter_<person>.json, gyrofit/fit_filter.py) adds its
+ * straight filter in the synthesis's time (`SensorRig.tiltFilter`), and one may read more articulators
+ * than the 12 (its articulators); settings.curveTable records its file, subject, articulators, knots,
+ * scales, tilt, filter and shift.
  *
  * A list's `English` column, where it has ARPAbet phones ("ae n d"), says how a word was said: the
  * dictionary's entry for the word is replaced by those phones (its stress pattern kept where the
@@ -39,12 +46,13 @@ import { gunzipSync } from "node:zlib";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { initChimera } from "../../src/wasm/chimera.ts";
+import type { ArticKey } from "../../src/wasm/types.ts";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
 
-function args(): { lists: string[]; out: string; body: string; fs: number; rate: number; slowRamps: boolean; smooth: number; articTilt: number; tiltTable: string; shiftScale: number; shiftTable: string; force: boolean } {
+function args(): { lists: string[]; out: string; body: string; fs: number; rate: number; slowRamps: boolean; smooth: number; articTilt: number; tiltTable: string; shiftScale: number; shiftTable: string; curveTable: string; force: boolean } {
   const a = process.argv.slice(2);
-  const o = { lists: [] as string[], out: "", body: "male", fs: 111, rate: 1, slowRamps: false, smooth: 12, articTilt: 1, tiltTable: "", shiftScale: 0, shiftTable: "", force: false };
+  const o = { lists: [] as string[], out: "", body: "male", fs: 111, rate: 1, slowRamps: false, smooth: 12, articTilt: 1, tiltTable: "", shiftScale: 0, shiftTable: "", curveTable: "", force: false };
   for (let i = 0; i < a.length; i++) {
     const v = a[i + 1];
     switch (a[i]) {
@@ -59,11 +67,12 @@ function args(): { lists: string[]; out: string; body: string; fs: number; rate:
       case "--tilt-table": o.tiltTable = v; i++; break;
       case "--shift-scale": o.shiftScale = Number(v); i++; break;
       case "--shift-table": o.shiftTable = v; i++; break;
+      case "--curve-table": o.curveTable = v; i++; break;
       case "--force": o.force = true; break;
       default: throw new Error(`unknown argument ${a[i]}`);
     }
   }
-  if (!o.lists.length || !o.out) throw new Error("usage: --list <csv> [--list …] --out <dir> [--body male] [--fs 111] [--rate 1] [--slow-ramps] [--smooth 12] [--artic-tilt 1] [--tilt-table <json>] [--shift-scale 0] [--shift-table <json>] [--force]");
+  if (!o.lists.length || !o.out) throw new Error("usage: --list <csv> [--list …] --out <dir> [--body male] [--fs 111] [--rate 1] [--slow-ramps] [--smooth 12] [--artic-tilt 1] [--tilt-table <json>] [--shift-scale 0] [--shift-table <json>] [--curve-table <json>] [--force]");
   return o;
 }
 
@@ -156,6 +165,35 @@ if (shiftTable) {
         if (typeof shiftTable.sensors?.[id]?.[ax]?.[k] !== "number") throw new Error(`--shift-table: no ${id} ${ax} ${k}`);
   rig.shiftTable = shiftTable.sensors;
 }
+const curveTable = o.curveTable ? JSON.parse(readFileSync(resolve(o.curveTable), "utf8")) : null;
+if (curveTable) {
+  if (tiltTable || shiftTable) throw new Error("--curve-table: its own tilt and movement, not with --tilt-table or --shift-table");
+  const arts: string[] = curveTable.articulators ?? [...S.TILT_ARTICS];
+  for (const k of S.TILT_ARTICS) if (!arts.includes(k)) throw new Error(`--curve-table: no ${k} among its articulators`);
+  for (const k of arts) if (!(E.ARTIC_KEYS as readonly string[]).includes(k)) throw new Error(`--curve-table: ${k} is not an articulator`);
+  const ft = curveTable.filter;
+  if (ft && !(Array.isArray(ft.lagsMs) && ft.lagsMs.length && ft.lagsMs.every(Number.isFinite))) throw new Error("--curve-table: the filter's lagsMs");
+  for (const k of arts) {
+    const nk = curveTable.knots?.[k]?.length, nt = curveTable.scales?.[k]?.length;
+    if (typeof nk !== "number" || nt !== Math.max(0, nk - 2)) throw new Error(`--curve-table: knots and scales of ${k}`);
+    for (const id of ["S1", "S2", "S3", "S4", "S5"]) {
+      for (const ax of ["x", "z"]) {
+        const c = curveTable.tilt?.[id]?.[ax]?.[k];
+        if (!Array.isArray(c) || c.length !== 1 + nt || !c.every(Number.isFinite)) throw new Error(`--curve-table: no tilt ${id} ${ax} ${k}`);
+      }
+      for (const ax of ["x", "y", "z"])
+        if (typeof curveTable.shift?.[id]?.[ax]?.[k] !== "number") throw new Error(`--curve-table: no shift ${id} ${ax} ${k}`);
+      if (ft)
+        for (const ax of ["x", "z"]) {
+          const w = ft.tilt?.[id]?.[ax]?.[k];
+          if (!Array.isArray(w) || w.length !== ft.lagsMs.length || !w.every(Number.isFinite)) throw new Error(`--curve-table: no filter ${id} ${ax} ${k}`);
+        }
+    }
+  }
+  rig.tiltCurve = { articulators: arts as ArticKey[], knots: curveTable.knots, scales: curveTable.scales, sensors: curveTable.tilt };
+  rig.tiltFilter = ft ? { lagsMs: ft.lagsMs, sensors: ft.tilt } : null;
+  rig.shiftTable = curveTable.shift;
+}
 const pv = head.pivot(model);
 const spec = { ...S.DEFAULT_SPEC, fs: o.fs, cutoff: 0.45 * o.fs, noise: 0, bias: 0, gravity: true };
 
@@ -177,6 +215,20 @@ index.settings = {
   ...(tiltTable ? { tiltTable: { file: resolve(o.tiltTable), subject: tiltTable.subject ?? null, sensors: tiltTable.sensors } } : {}),
   ...(o.shiftScale ? { shiftScale: S.SHIFT_SCALE } : {}),
   ...(shiftTable ? { shiftTable: { file: resolve(o.shiftTable), subject: shiftTable.subject ?? null, sensors: shiftTable.sensors } } : {}),
+  ...(curveTable
+    ? {
+        curveTable: {
+          file: resolve(o.curveTable),
+          subject: curveTable.subject ?? null,
+          articulators: curveTable.articulators ?? S.TILT_ARTICS,
+          knots: curveTable.knots,
+          scales: curveTable.scales,
+          tilt: curveTable.tilt,
+          ...(curveTable.filter ? { filter: curveTable.filter } : {}),
+          shift: curveTable.shift,
+        },
+      }
+    : {}),
   labelledPronunciations: dict.changed,
   columns: "time_s, phone, then <site>_<axis>_g for S1…S5 and REF, each axis x, y, z",
   kinematics: "<slug>.kin.f32: float32 LE, frames × sites (S1…S5, REF) × [x, y, z (m, head frame), turn (rad, about the head's lateral axis z), twist (rad, about the site's rest X axis), roll (rad, about the head's forward axis x)]; a sensor's axes at a frame are its rest axes twisted about their X, then turned about z, then rolled about x",
