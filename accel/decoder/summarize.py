@@ -15,10 +15,13 @@ import json
 import numpy as np
 import pandas as pd
 
-from common import OUT
+from common import FULL, OUT
 
 MEASURES = {"per": -1, "all600": 1, "own100": 1}          # +1: higher is better
-PAIRS = [("synth", "real"), ("synth_noisy", "real"), ("synth", "synth_null"), ("synth_noisy", "synth_noisy_null"),
+PAIRS = [("real100_synth", "real100"), ("synth", "real"), ("synth_new", "synth"), ("synth_new", "real"),
+         ("synth_then_real", "synth"), ("mix_then_real", "synth"), ("mix_then_real", "synth_then_real"),
+         ("synth_then_real", "real"), ("mix_then_real", "real"),
+         ("synth_noisy", "real"), ("synth", "synth_null"), ("synth_noisy", "synth_noisy_null"),
          ("synth_null", "real"), ("synth_noisy_null", "real"), ("synth_noisy", "synth"), ("real100", "real")]
 KEYS = ["person", "test", "seed", "word"]
 
@@ -28,11 +31,11 @@ def load(unit, tests):
     runs = [json.load(open(f, encoding="utf-8")) for f in sorted(glob.glob(f"{OUT}/runs/{unit}/*.json"))]
     runs = [r for r in runs if not tests or r["test"] in tests]
     for r in runs:                                          # which of session 7's words a share leaves recorded
-        if r["cond"] != "real100":
+        if r["cond"] not in FULL:
             replaced[r["test"], r["share"]] = {w["word"] for w in r["words"]["again"] if not w["recorded"]}
     shares = sorted({s for _, s in replaced})
     for r in runs:
-        for share in (shares if r["cond"] == "real100" else [r["share"]]):       # the ceiling: beside every share
+        for share in (shares if r["cond"] in FULL else [r["share"]]):            # all recorded: beside every share
             for name, ws in r["words"].items():
                 for w in ws:
                     part = name if name == "new" else (
@@ -66,7 +69,7 @@ def main():
     a = p.parse_args()
     D = load(a.unit, a.tests)
     pd.set_option("display.width", 200, "display.max_columns", 50)
-    order = ["real100", "synth", "synth_noisy", "real", "synth_null", "synth_noisy_null"]
+    order = ["real100_synth", "real100", "mix_then_real", "synth_then_real", "synth_new", "synth", "synth_noisy", "real", "synth_null", "synth_noisy_null"]
     order = [c for c in order if c in set(D.cond)]
     means = D.groupby(["set", "share", "cond", "person"])[list(MEASURES)].mean()
     means.reset_index().to_csv(f"{OUT}/summary_{a.unit}.csv", index=False)

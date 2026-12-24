@@ -11,10 +11,14 @@ session, a % of the training words recorded.
     leaves of the lending word's recording, its phases drawn at random (the same for all channels) so that its
     spectrum, the channels' covariance and its loudness over time stay but its movements do not.
  4. the decoder's input format (common.prepare), as the recordings.
+With a = 100 nothing is replaced: every training word is synthesized beside its recording (train.py's real100_synth),
+the fit on all of them, no word on its own recording's timing.
 -> <results>/decoder/signals/<person>_s<test>_a<a>.npz: words (0-599), donor (the lending word), clean, noisy
    [words, 300, 15]; and <results>/decoder/calibration.csv, R^2 of the fit on the test session's recordings (a report:
    nothing is chosen by it).
-    python accel/decoder/signals.py --tests 6 --shares 25 [--people HHJ ...]"""
+With --new, the test session's 100 words instead, for train.py's synth_new: the same fit, their timing borrowed from
+the same recorded training words, nothing of their own recordings read. -> <person>_s<test>_a<a>_new.npz
+    python accel/decoder/signals.py --tests 6 --shares 25 [--new] [--people HHJ ...]"""
 import argparse
 import csv
 import json
@@ -196,16 +200,47 @@ def timings(person, words, rec):
     return out
 
 
-def one(person, test, share, eng, words, rec, tms, split):
-    real = [i for i in split["real"][str(share)] if (person, words[i]["session"], words[i]["number"]) not in BROKEN]
-    gone = sorted(set(split["train"]) - set(split["real"][str(share)]))
-    get = lambda i: rec[person, words[i]["session"], words[i]["number"]].astype(float)
+def recorded(split, share):
+    return split["train"] if share == 100 else split["real"][str(share)]
+
+
+def calibrate(person, test, share, eng, words, rec, tms, split):
+    """the person's fit on the recorded words -> (recorded words, basis, coefficients, ridges, the generator after it)"""
+    real = [i for i in recorded(split, share) if (person, words[i]["session"], words[i]["number"]) not in BROKEN]
     spec = SB.make_basis(np.concatenate([eng.spoken(words[i]["word"]) for i in split["train"]]), np.linspace(0.05, 0.95, 7))
     rng = np.random.default_rng([test, share, PEOPLE.index(person)])
-    trials = lambda ids: [(words[i]["word"], tms[i], get(i)) for i in ids]
-    coef, ridge = fit(eng, spec, trials([int(i) for i in rng.permutation(real)]))
+    coef, ridge = fit(eng, spec, trials(person, [int(i) for i in rng.permutation(real)], words, rec, tms))
+    return real, spec, coef, ridge, rng
 
-    lend = np.concatenate([rng.permutation(real) for _ in range(len(gone) // len(real) + 1)])[:len(gone)]
+
+def trials(person, ids, words, rec, tms):
+    return [(words[i]["word"], tms[i], rec[person, words[i]["session"], words[i]["number"]].astype(float)) for i in ids]
+
+
+def lenders(real, n, rng):
+    """n recorded words to borrow timing from, each equally often"""
+    return np.concatenate([rng.permutation(real) for _ in range(n // len(real) + 1)])[:n]
+
+
+def new(person, test, share, eng, words, rec, tms, split):
+    """the test session's words, synthetic"""
+    real, spec, coef, _, _ = calibrate(person, test, share, eng, words, rec, tms, split)
+    ids = [i for i, w in enumerate(words) if w["session"] == test]
+    assert not set(ids) & set(split["train"])
+    lend = lenders(real, len(ids), np.random.default_rng([test, share, PEOPLE.index(person), 1]))
+    clean = [prepare(predict(eng, spec, coef, words[i]["word"], tms[int(j)])) for i, j in zip(ids, lend)]
+    os.makedirs(f"{OUT}/signals", exist_ok=True)
+    np.savez_compressed(f"{OUT}/signals/{person}_s{test}_a{share}_new.npz", words=np.array(ids), donor=lend, clean=np.array(clean))
+    print(f"{person} s{test} a{share}: {len(ids)} new words", flush=True)
+
+
+def one(person, test, share, eng, words, rec, tms, split):
+    real, spec, coef, ridge, rng = calibrate(person, test, share, eng, words, rec, tms, split)
+    gone = split["train"] if share == 100 else sorted(set(split["train"]) - set(recorded(split, share)))
+    get = lambda i: rec[person, words[i]["session"], words[i]["number"]].astype(float)
+    lend = lenders(real, len(gone), rng)
+    while (lend == np.array(gone)).any():                   # only at a = 100: a word's own recording lends to others
+        lend = lenders(real, len(gone), rng)
     left = {}
     clean, noisy = [], []
     for i, j in zip(gone, lend):
@@ -220,7 +255,7 @@ def one(person, test, share, eng, words, rec, tms, split):
                         clean=np.array(clean), noisy=np.array(noisy))
 
     row = dict(person=person, test=test, share=share, fitted_on=len(real), synthetic=len(gone), ridge=float(np.median(ridge)))
-    held = trials([i for i, w in enumerate(words) if w["session"] == test])
+    held = trials(person, [i for i, w in enumerate(words) if w["session"] == test], words, rec, tms)
     for lo, hi in BANDS:
         T = sums(eng, spec, held, (lo, hi))
         row[f"r2_{lo:g}-{hi:g}"] = float(np.mean([1 - sse(T, s, coef[s]) / T["yy"][s] for s in range(5)]))
@@ -232,6 +267,7 @@ def main():
     p.add_argument("--tests", type=int, nargs="+", default=[2, 3, 4, 5, 6])
     p.add_argument("--shares", type=int, nargs="+", default=SHARES)
     p.add_argument("--people", nargs="+", default=PEOPLE)
+    p.add_argument("--new", action="store_true", help="the test session's words, for train.py's synth_new")
     a = p.parse_args()
     with open(SPLITS, encoding="utf-8") as f:
         splits = json.load(f)
@@ -245,6 +281,9 @@ def main():
         tms = timings(person, words, rec)
         for test in a.tests:
             for share in a.shares:
+                if a.new:
+                    new(person, test, share, eng, words, rec, tms, splits[str(test)])
+                    continue
                 row = one(person, test, share, eng, words, rec, tms, splits[str(test)])
                 old = [r for r in old if (r["person"], int(r["test"]), int(r["share"])) != (person, test, share)] + [row]
                 pd.DataFrame(old).to_csv(path, index=False)

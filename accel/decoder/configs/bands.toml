@@ -1,0 +1,77 @@
+# =====================================================================
+#  대역 비교: 실측 신호를 어느 주파수까지 쓰면 인식이 얼마나 되는지
+#    녹음 500단어(100 %)로 학습. 합성 신호는 쓰지 않음. 학습과 테스트 신호를 똑같이 필터링
+#
+#  실행 (저장소 루트에서, conda activate cross_modal_SSI)
+#    확인만     python accel/decoder/run_experiments.py --config accel/decoder/configs/bands.toml --dry_run
+#    학습       python accel/decoder/run_experiments.py --config accel/decoder/configs/bands.toml
+#    일부만     ... --only 0.3-2 0.3-7
+#    창 두 개로  ... --part 0/2   와   ... --part 1/2
+#    표만 다시  ... --summary
+#
+#  - 줄을 지우거나 앞에 # 을 붙이면 기본값. 아래 값은 band 말고는 모두 기본값(본 비교와 같은 설정)
+#  - 섹션은 보기 좋게 묶은 것일 뿐, 어느 섹션에 적어도 같은 인자다 (전체 목록: --list_args)
+#  - 끝난 학습은 건너뛰므로 끊겨도 같은 명령으로 이어서 돌리면 된다
+#  - [train]의 값이나 filter_order를 바꾸면 결과 폴더 이름이 달라져 전 결과와 섞이지 않는다
+# =====================================================================
+
+[experiment]
+people = ["HHJ", "JJH", "LJSA", "LTG", "SMC"]
+tests = [2, 3, 4, 5]          # 돌아가며 테스트로 쓰는 세션 (6 = 시험판에 쓴 세션, 여기 결과와 따로 볼 것)
+seeds = [0]                   # 여러 개 적으면 그만큼 반복
+unit = "viseme"               # "viseme" (14개) | "phoneme" (39개)
+conds = ["real100"]           # "real100" 녹음 500단어 | "real" 녹음 일부 (아래 shares). 대역을 자르는 건 이 둘만 가능
+# shares = [25, 50, 75]       # conds에 "real"이 있을 때: 남기는 녹음 %
+baseline = "nofilter"         # 표에서 차이를 재는 기준 조건의 name
+
+[filter]
+filter_order = 4              # 버터워스 차수(앞뒤로 한 번씩). 4: 경계의 1.5배에서 약 3 %만 남음, 2: 약 13 % 남음
+
+[train]
+steps = 12000                 # 업데이트 수
+batch_size = 32
+min_lr = 1e-4
+max_lr = 5e-4
+warmup = 0.2                  # 처음 20 % 동안 max_lr까지 올리고, 그 뒤 cosine으로 내림
+weight_decay = 0.01
+
+[logging]                     # 처음 한 번: wandb login
+wandb = true                  # 학습 한 번 = run 하나, group = 조건 (예: "real100 0.3-2Hz")
+wandb_project = "chimera-accel-synth"
+# wandb_entity = "my-team"    # 주석 = 로그인한 계정 기본값
+wandb_mode = "online"         # "online" | "offline" (나중에 wandb sync)
+wandb_tags = ["bands"]
+
+# ---------------------------------------------------------------------
+#  비교할 조건: [[conditions]] 하나 = 대역 하나 (5명 x 4세션 = 학습 20번). 위에서부터 차례로 돈다
+#    name     : --only 와 표에서 쓰는 이름
+#    band     : [아래, 위] Hz. 아래가 0이면 위만 자름. 적지 않으면 필터 없음
+#    enabled  : false 면 건너뜀
+#    그 밖의 인자를 적으면 이 조건에서만 위 공통 값을 덮어씀
+# ---------------------------------------------------------------------
+[[conditions]]                # 지금까지의 학습 입력: 평균만 뺀 신호, 대역 필터 없음 (끝난 real100 결과를 그대로 씀)
+name = "nofilter"
+
+[[conditions]]
+name = "0.3-2"
+band = [0.3, 2]
+
+[[conditions]]
+name = "0.3-4"
+band = [0.3, 4]
+
+[[conditions]]
+name = "0.3-7"
+band = [0.3, 7]
+
+[[conditions]]
+name = "0.3-12"
+band = [0.3, 12]
+
+[[conditions]]
+name = "0.3-20"
+band = [0.3, 20]
+
+# [[conditions]]              # 반대쪽: 2 Hz 위에만 있는 정보로 얼마나 되는지
+# name = "2-20"
+# band = [2, 20]

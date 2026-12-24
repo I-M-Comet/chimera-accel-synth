@@ -6,7 +6,7 @@ import os
 import sys
 
 import numpy as np
-from scipy.signal import resample_poly
+from scipy.signal import butter, resample_poly, sosfiltfilt
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.abspath(os.path.join(HERE, "..", "tools", "gyrofit")))
@@ -15,7 +15,9 @@ from paths import CACHE, DATA, RESULTS  # noqa: E402
 OUT = os.environ.get("DECODER_OUT", f"{RESULTS}/decoder").replace("\\", "/")
 SPLITS = f"{OUT}/splits.json"
 PEOPLE = ["HHJ", "JJH", "LJSA", "LTG", "SMC"]
+STEPS = 12000                         # updates of a full training run
 SHARES = [25, 50, 75]                 # a: the percent of the training words that keep their recording
+FULL = ["real100", "real100_synth"]   # the conditions with every recording: one run whatever a is
 # the one broken recording: only its first 2.0 s are movement (the decoder project's preprocessing v2 cuts it alike)
 BROKEN = {("LTG", 3, 96): 2.0}
 
@@ -42,12 +44,24 @@ def load_words():
     return out
 
 
-def prepare(x, key=None):
+def bandpass(x, band, order, fs=1000 / 9):
+    """zero-phase Butterworth along time, each end held at its value for 2 s first (as tools/compare.py's, whose order
+    is 2); band (low, high) in Hz, low 0: a low-pass"""
+    lo, hi = band
+    sos = butter(order, [lo, hi], "band", fs=fs, output="sos") if lo else butter(order, hi, "low", fs=fs, output="sos")
+    n = int(2 * fs)
+    return sosfiltfilt(sos, np.concatenate([np.repeat(x[:1], n, 0), x, np.repeat(x[-1:], n, 0)]), axis=0)[n:-n]
+
+
+def prepare(x, key=None, band=None, order=4):
     """a trial as recorded, [T, 5, 3] in g at 1000/9 Hz -> the decoder's input [300, 15]: 100 Hz, the first 3 s,
-    each channel less its mean over sqrt(sd^2 + 0.01^2). As the decoder project's preprocessing v2 (its feat_v2)."""
+    each channel less its mean over sqrt(sd^2 + 0.01^2). As the decoder project's preprocessing v2 (its feat_v2),
+    which filters nothing. With a band (low, high) in Hz, only that part of the recording, before all this."""
     x = np.asarray(x, float).reshape(len(x), -1)
     if key in BROKEN:
         x = x[:int(round(BROKEN[key] * 1000 / 9))]
+    if band:
+        x = bandpass(x, band, order)
     x = resample_poly(x, 9, 10, axis=0, padtype="line")[:300]
     n = len(x)
     if n < 300:
